@@ -31,10 +31,14 @@ fun VideoEditorScreen(
     request: VideoEditorRequest?,
     allGalleryMedia: List<MediaItem> = emptyList(),
     onBack: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
+    onSaved: (VideoSaveResult, Boolean) -> Unit = { _, _ -> },
 ) {
     NativeVideoEditorScreen(
         request = request,
         allGalleryMedia = allGalleryMedia,
         onBack = onBack,
+        onShowMessage = onShowMessage,
+        onSaved = onSaved,
     )
 }

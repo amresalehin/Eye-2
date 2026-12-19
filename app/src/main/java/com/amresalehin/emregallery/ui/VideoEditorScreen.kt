@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,9 +17,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -102,10 +107,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem as Media3MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.amresalehin.emregallery.capcraft.CapCraftLauncher
@@ -118,8 +122,12 @@ import com.amresalehin.emregallery.capcraft.VideoExportResolution
 import com.amresalehin.emregallery.capcraft.VideoFilterPreset
 import com.amresalehin.emregallery.capcraft.VideoMetadataInfo
 import com.amresalehin.emregallery.capcraft.VideoOverlayPosition
+import com.amresalehin.emregallery.capcraft.VideoSaveResult
 import com.amresalehin.emregallery.data.MediaItem
 import kotlinx.coroutines.Job
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -145,6 +153,8 @@ fun NativeVideoEditorScreen(
     request: VideoEditorRequest?,
     allGalleryMedia: List<MediaItem> = emptyList(),
     onBack: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
+    onSaved: (VideoSaveResult, Boolean) -> Unit = { _, _ -> },
 ) {
     val galleryVideos = remember(allGalleryMedia) {
         allGalleryMedia.filter { it.isVideo && !it.isTrashed }
@@ -165,6 +175,7 @@ fun NativeVideoEditorScreen(
     } else {
         VideoEditorStudio(
             uris = activeUris,
+            returnToViewerOnSave = request?.returnToViewerOnSave == true,
             onPickDifferentVideos = { activeUris = emptyList() },
             onBack = {
                 if (launchedDirectly) {
@@ -173,6 +184,8 @@ fun NativeVideoEditorScreen(
                     activeUris = emptyList()
                 }
             },
+            onShowMessage = onShowMessage,
+            onSaved = onSaved,
             onExportFinished = onBack,
         )
     }
@@ -437,8 +450,11 @@ private fun VideoPickerHub(
 @Composable
 private fun VideoEditorStudio(
     uris: List<Uri>,
+    returnToViewerOnSave: Boolean,
     onPickDifferentVideos: () -> Unit,
     onBack: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    onSaved: (VideoSaveResult, Boolean) -> Unit,
     onExportFinished: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -465,6 +481,13 @@ private fun VideoEditorStudio(
     // Resizable canvas fraction matching ImageToolboxScreen (0.30f..0.80f)
     var previewAreaFraction by remember(uris) { mutableFloatStateOf(0.56f) }
     var workspaceHeightPx by remember { mutableFloatStateOf(1f) }
+
+    // Live pinch-to-zoom & pan state matching ImageToolboxScreen (1f..6f)
+    var previewZoomScale by remember(uris) { mutableFloatStateOf(1f) }
+    var previewPanX by remember(uris) { mutableFloatStateOf(0f) }
+    var previewPanY by remember(uris) { mutableFloatStateOf(0f) }
+    var liveVideoWidth by remember(uris) { mutableStateOf(0) }
+    var liveVideoHeight by remember(uris) { mutableStateOf(0) }
 
     val hasEdits = spec.hasEdits(metadata.durationMs)
 
@@ -510,6 +533,13 @@ private fun VideoEditorStudio(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    liveVideoWidth = (videoSize.width * videoSize.pixelWidthHeightRatio).toInt().coerceAtLeast(1)
+                    liveVideoHeight = videoSize.height
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -611,7 +641,10 @@ private fun VideoEditorStudio(
                 )
             }.onSuccess { saved ->
                 isProcessing = false
-                statusMessage = "Saved ${saved.displayName} (${VideoEditorEngine.formatSize(saved.sizeBytes)})"
+                val msg = "Saved ${saved.displayName} (${VideoEditorEngine.formatSize(saved.sizeBytes)})"
+                statusMessage = msg
+                onShowMessage(msg)
+                onSaved(saved, returnToViewerOnSave)
                 onExportFinished()
             }.onFailure { err ->
                 isProcessing = false
@@ -650,7 +683,7 @@ private fun VideoEditorStudio(
                 .padding(top = 72.dp, bottom = 88.dp)
                 .onSizeChanged { workspaceHeightPx = it.height.toFloat().coerceAtLeast(1f) },
         ) {
-            // Fixed Outlined Preview Canvas Container (exact ImageToolboxScreen tokens)
+            // Single Fixed Outlined Preview Canvas Container (exact ImageToolboxScreen tokens)
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = colors.surfaceContainerLowest,
@@ -666,58 +699,138 @@ private fun VideoEditorStudio(
                         .padding(8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    // Inner rounded video stage
-                    Box(
+                    val activeCropRatio = if (showOriginalCompare) null else spec.cropPreset.ratio
+                    val applyCroppedStage = activeCropRatio != null && activeTab != VideoStudioTab.TRANSFORM
+                    val effectiveRotation = if (showOriginalCompare) 0f else spec.rotationDegrees.toFloat()
+                    val effectiveFlipX = if (!showOriginalCompare && spec.flipHorizontal) -1f else 1f
+                    val effectiveFlipY = if (!showOriginalCompare && spec.flipVertical) -1f else 1f
+                    val isQuarterTurn = (effectiveRotation.toInt() % 180) != 0
+
+                    val sourceW = metadata.displayWidth.takeIf { it > 0 } ?: liveVideoWidth
+                    val sourceH = metadata.displayHeight.takeIf { it > 0 } ?: liveVideoHeight
+                    val videoAspect = remember(sourceW, sourceH) {
+                        if (sourceW > 0 && sourceH > 0) {
+                            (sourceW.toFloat() / sourceH.toFloat()).coerceIn(0.25f, 4f)
+                        } else {
+                            16f / 9f
+                        }
+                    }
+                    val rotatedVideoAspect = if (isQuarterTurn) (1f / videoAspect) else videoAspect
+
+                    // Zoomable & pannable TextureView stage (matching ImageToolboxScreen BitmapPreviewCard)
+                    // Using TextureView instead of SurfaceView ensures rotationZ, flip scaleX/Y, zoom, pan,
+                    // and rounded/crop clipping all render 100% live on the GPU display list.
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.Black),
+                            .clip(RoundedCornerShape(12.dp))
+                            .pointerInput(uris) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val next = (previewZoomScale * zoom).coerceIn(1f, 6f)
+                                    previewZoomScale = next
+                                    if (next <= 1.01f) {
+                                        previewZoomScale = 1f
+                                        previewPanX = 0f
+                                        previewPanY = 0f
+                                    } else {
+                                        val maxPanX = (size.width * (next - 1f) * 0.55f)
+                                        val maxPanY = (size.height * (next - 1f) * 0.55f)
+                                        previewPanX = (previewPanX + pan.x).coerceIn(-maxPanX, maxPanX)
+                                        previewPanY = (previewPanY + pan.y).coerceIn(-maxPanY, maxPanY)
+                                    }
+                                }
+                            }
+                            .pointerInput(uris) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (previewZoomScale > 1.05f) {
+                                            previewZoomScale = 1f
+                                            previewPanX = 0f
+                                            previewPanY = 0f
+                                        } else {
+                                            previewZoomScale = 2.5f
+                                        }
+                                    }
+                                )
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        val activeCropRatio = if (showOriginalCompare) null else spec.cropPreset.ratio
-                        val applyCroppedStage = activeCropRatio != null && activeTab != VideoStudioTab.TRANSFORM
+                        val availW = maxWidth.value.coerceAtLeast(1f)
+                        val availH = maxHeight.value.coerceAtLeast(1f)
+
+                        val stageW: Float
+                        val stageH: Float
+                        val textureW: Float
+                        val textureH: Float
+
+                        if (applyCroppedStage && activeCropRatio != null) {
+                            stageH = minOf(availH, availW / activeCropRatio).coerceAtLeast(1f)
+                            stageW = stageH * activeCropRatio
+                            val coverRotW: Float
+                            val coverRotH: Float
+                            if (rotatedVideoAspect >= activeCropRatio) {
+                                coverRotH = stageH
+                                coverRotW = stageH * rotatedVideoAspect
+                            } else {
+                                coverRotW = stageW
+                                coverRotH = stageW / rotatedVideoAspect
+                            }
+                            textureW = if (isQuarterTurn) coverRotH else coverRotW
+                            textureH = if (isQuarterTurn) coverRotW else coverRotH
+                        } else {
+                            val radians = Math.toRadians(effectiveRotation.toDouble())
+                            val cosAngle = abs(cos(radians)).toFloat()
+                            val sinAngle = abs(sin(radians)).toFloat()
+                            val fittedH = minOf(
+                                availH / (sinAngle * videoAspect + cosAngle).coerceAtLeast(0.001f),
+                                availW / (cosAngle * videoAspect + sinAngle).coerceAtLeast(0.001f),
+                            ).coerceAtLeast(1f)
+                            val fittedW = fittedH * videoAspect
+                            textureW = fittedW
+                            textureH = fittedH
+                            stageW = if (isQuarterTurn) fittedH else fittedW
+                            stageH = if (isQuarterTurn) fittedW else fittedH
+                        }
 
                         Box(
-                            modifier = if (applyCroppedStage) {
-                                Modifier
-                                    .aspectRatio(activeCropRatio!!)
-                                    .clip(RoundedCornerShape(8.dp))
-                            } else {
-                                Modifier.fillMaxSize()
-                            },
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = previewZoomScale
+                                    scaleY = previewZoomScale
+                                    translationX = previewPanX
+                                    translationY = previewPanY
+                                }
+                                .size(width = stageW.dp, height = stageH.dp)
+                                .clip(RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             AndroidView(
                                 factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        useController = false
-                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    TextureView(ctx).apply {
+                                        isOpaque = false
                                         layoutParams = ViewGroup.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                         )
-                                        player = exoPlayer
+                                        tag = exoPlayer
+                                        exoPlayer.setVideoTextureView(this)
                                     }
                                 },
                                 update = { view ->
-                                    if (view.player !== exoPlayer) {
-                                        view.player = exoPlayer
-                                    }
-                                    val desiredResize = if (applyCroppedStage) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } else {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                    if (view.resizeMode != desiredResize) {
-                                        view.resizeMode = desiredResize
+                                    if (view.tag !== exoPlayer) {
+                                        view.tag = exoPlayer
+                                        exoPlayer.setVideoTextureView(view)
                                     }
                                 },
+                                onRelease = { view ->
+                                    exoPlayer.clearVideoTextureView(view)
+                                },
                                 modifier = Modifier
-                                    .fillMaxSize()
+                                    .requiredSize(width = textureW.dp, height = textureH.dp)
                                     .graphicsLayer {
-                                        rotationZ = if (showOriginalCompare) 0f else spec.rotationDegrees.toFloat()
-                                        scaleX = if (!showOriginalCompare && spec.flipHorizontal) -1f else 1f
-                                        scaleY = if (!showOriginalCompare && spec.flipVertical) -1f else 1f
+                                        rotationZ = effectiveRotation
+                                        scaleX = effectiveFlipX
+                                        scaleY = effectiveFlipY
                                     },
                             )
 
@@ -759,28 +872,68 @@ private fun VideoEditorStudio(
                             }
                         }
 
-                        // Floating Compare Original pill (exact ImageToolboxScreen style)
-                        if (hasEdits && !isProcessing && cutoutPreviewBitmap == null) {
-                            ToolboxPillChip(
-                                label = if (showOriginalCompare) "Original" else "Compare",
-                                selected = showOriginalCompare,
-                                icon = Icons.Filled.Visibility,
-                                onClick = { showOriginalCompare = !showOriginalCompare },
+                        // Resolution & Zoom indicator pill (matching ImageToolboxScreen; tap when zoomed to reset)
+                        if ((sourceW > 0 && sourceH > 0) || previewZoomScale > 1.05f) {
+                            val dimW = if (isQuarterTurn) sourceH else sourceW
+                            val dimH = if (isQuarterTurn) sourceW else sourceH
+                            val badgeLabel = buildString {
+                                if (dimW > 0 && dimH > 0) append("$dimW × $dimH")
+                                if (previewZoomScale > 1.05f) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(String.format("%.1f×", previewZoomScale))
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
                                 modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp),
-                            )
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .clickable(enabled = previewZoomScale > 1.05f) {
+                                        previewZoomScale = 1f
+                                        previewPanX = 0f
+                                        previewPanY = 0f
+                                    },
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
+                    }
 
-                        // Clean monochrome transport scrubber + live Trim/Cut timeline indicator
-                        if (cutoutPreviewBitmap == null) {
-                            val totalMs = (exoPlayer.duration.takeIf { it > 0L } ?: metadata.durationMs).coerceAtLeast(1L)
+                    // Floating Compare Original pill (exact ImageToolboxScreen style)
+                    if (hasEdits && !isProcessing && cutoutPreviewBitmap == null) {
+                        ToolboxPillChip(
+                            label = if (showOriginalCompare) "Original" else "Compare",
+                            selected = showOriginalCompare,
+                            icon = Icons.Filled.Visibility,
+                            onClick = { showOriginalCompare = !showOriginalCompare },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp),
+                        )
+                    }
+
+                    // Clean theme-aware transport scrubber + live Trim/Cut timeline indicator
+                    if (cutoutPreviewBitmap == null) {
+                        val totalMs = (exoPlayer.duration.takeIf { it > 0L } ?: metadata.durationMs).coerceAtLeast(1L)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surface.copy(alpha = 0.84f),
+                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
                             Column(
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .background(Color.Black.copy(alpha = 0.56f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 if (uris.size == 1 && !showOriginalCompare && (spec.startMs > 0L || (spec.endMs in 1L until totalMs) || (spec.cutStartMs != null && spec.cutEndMs != null))) {
                                     LiveTrimCutTimelineBar(
@@ -817,14 +970,14 @@ private fun VideoEditorStudio(
                                         Icon(
                                             imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Default.PlayArrow,
                                             contentDescription = if (isPlaying) "Pause" else "Play",
-                                            tint = Color.White,
+                                            tint = colors.onSurface,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
                                     Text(
                                         text = VideoEditorEngine.formatDuration(currentPositionMs),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
+                                        color = colors.onSurface,
                                     )
                                     Slider(
                                         value = (currentPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f),
@@ -835,127 +988,128 @@ private fun VideoEditorStudio(
                                             currentPositionMs = target
                                         },
                                         colors = SliderDefaults.colors(
-                                            thumbColor = Color.White,
-                                            activeTrackColor = Color.White,
-                                            inactiveTrackColor = Color.White.copy(alpha = 0.30f),
+                                            thumbColor = colors.onSurface,
+                                            activeTrackColor = colors.onSurface,
+                                            inactiveTrackColor = colors.outlineVariant.copy(alpha = 0.45f),
                                         ),
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         text = VideoEditorEngine.formatDuration(totalMs),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.8f),
+                                        color = colors.onSurfaceVariant,
                                     )
                                 }
                             }
                         }
+                    }
 
-                        // Live ONNX AI Cutout Preview Overlay with transparent checkerboard backdrop
-                        val cutoutBmp = cutoutPreviewBitmap
-                        if (cutoutBmp != null && !cutoutBmp.isRecycled) {
-                            Box(
+                    // Live ONNX AI Cutout Preview Overlay with transparent checkerboard backdrop
+                    val cutoutBmp = cutoutPreviewBitmap
+                    if (cutoutBmp != null && !cutoutBmp.isRecycled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.surfaceContainerLowest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CheckerboardBackdrop(modifier = Modifier.fillMaxSize())
+                            Image(
+                                bitmap = cutoutBmp.asImageBitmap(),
+                                contentDescription = "AI Cutout Preview",
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(colors.surfaceContainerLowest),
-                                contentAlignment = Alignment.Center,
+                                    .padding(12.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                CheckerboardBackdrop(modifier = Modifier.fillMaxSize())
-                                Image(
-                                    bitmap = cutoutBmp.asImageBitmap(),
-                                    contentDescription = "AI Cutout Preview",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(12.dp),
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    ToolboxPillChip(
-                                        label = "Save PNG",
-                                        selected = true,
-                                        icon = Icons.Default.Check,
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching {
-                                                    VideoEditorEngine.saveCutoutBitmap(context, cutoutBmp)
-                                                }.onSuccess { saved ->
-                                                    statusMessage = "Saved AI Cutout PNG: ${saved.displayName}"
-                                                    cutoutPreviewBitmap?.recycle()
-                                                    cutoutPreviewBitmap = null
-                                                }.onFailure { err ->
-                                                    statusMessage = err.message ?: "Could not save PNG"
-                                                }
+                                ToolboxPillChip(
+                                    label = "Save PNG",
+                                    selected = true,
+                                    icon = Icons.Default.Check,
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching {
+                                                VideoEditorEngine.saveCutoutBitmap(context, cutoutBmp)
+                                            }.onSuccess { saved ->
+                                                statusMessage = "Saved AI Cutout PNG: ${saved.displayName}"
+                                                cutoutPreviewBitmap?.recycle()
+                                                cutoutPreviewBitmap = null
+                                            }.onFailure { err ->
+                                                statusMessage = err.message ?: "Could not save PNG"
                                             }
-                                        },
+                                        }
+                                    },
+                                )
+                                ToolboxPillChip(
+                                    label = "Close",
+                                    selected = false,
+                                    icon = Icons.Default.Close,
+                                    onClick = {
+                                        cutoutPreviewBitmap?.recycle()
+                                        cutoutPreviewBitmap = null
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // Export / Audio Extraction Progress Overlay
+                    if (isProcessing) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black.copy(alpha = 0.72f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = colors.surfaceContainer,
+                                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = "$processingLabel ${(exportProgress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { exportProgress },
+                                        color = colors.onSurface,
+                                        trackColor = colors.surfaceContainerHighest,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                     ToolboxPillChip(
-                                        label = "Close",
+                                        label = "Cancel",
                                         selected = false,
                                         icon = Icons.Default.Close,
                                         onClick = {
-                                            cutoutPreviewBitmap?.recycle()
-                                            cutoutPreviewBitmap = null
+                                            activeJob?.cancel()
+                                            isProcessing = false
+                                            statusMessage = "$processingLabel cancelled"
                                         },
                                     )
-                                }
-                            }
-                        }
-
-                        // Export / Audio Extraction Progress Overlay
-                        if (isProcessing) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.78f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = colors.surfaceContainer,
-                                    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 24.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(20.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text(
-                                            text = "$processingLabel ${(exportProgress * 100).toInt()}%",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurface,
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { exportProgress },
-                                            color = colors.onSurface,
-                                            trackColor = colors.surfaceContainerHighest,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        ToolboxPillChip(
-                                            label = "Cancel",
-                                            selected = false,
-                                            icon = Icons.Default.Close,
-                                            onClick = {
-                                                activeJob?.cancel()
-                                                isProcessing = false
-                                                statusMessage = "$processingLabel cancelled"
-                                            },
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-
             // Drag handle to resize preview canvas and controls (exact ImageToolboxScreen UX)
             Box(
                 modifier = Modifier

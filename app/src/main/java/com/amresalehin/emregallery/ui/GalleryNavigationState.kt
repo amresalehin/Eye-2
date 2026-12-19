@@ -187,13 +187,19 @@ class GalleryNavigationController {
         }
     }
 
-    fun openVideoEditor(items: List<MediaItem> = emptyList()) {
+    fun openVideoEditor(
+        items: List<MediaItem> = emptyList(),
+        returnToViewerOnSave: Boolean = false
+    ) {
         _state.update { s ->
             applyNavigation(
                 s = s,
                 dest = Destination.VIDEO_EDITOR,
                 rememberPrevious = true,
-                newVideoEditorRequest = VideoEditorRequest(items = items)
+                newVideoEditorRequest = VideoEditorRequest(
+                    items = items,
+                    returnToViewerOnSave = returnToViewerOnSave
+                )
             )
         }
     }

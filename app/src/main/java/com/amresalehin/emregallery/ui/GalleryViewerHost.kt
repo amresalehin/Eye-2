@@ -114,7 +114,10 @@ fun GalleryViewerHost(
             onEdit = if (!isItemBinned) {
                 {
                     if (activeViewerMedia.isVideo) {
-                        viewModel.navigation.openVideoEditor(items = listOf(activeViewerMedia))
+                        viewModel.navigation.openVideoEditor(
+                            items = listOf(activeViewerMedia),
+                            returnToViewerOnSave = true
+                        )
                     } else {
                         viewModel.navigation.openImageToolbox(
                             items = listOf(activeViewerMedia),

@@ -6,6 +6,7 @@ import com.amresalehin.emregallery.data.MediaItem
 /** Launch payload for Emre Gallery's built-in Video Editor destination. */
 data class VideoEditorRequest(
     val items: List<MediaItem> = emptyList(),
+    val returnToViewerOnSave: Boolean = false,
 )
 
 /** Aspect-ratio crop presets applied in normalized Media3 NDC coordinates. */

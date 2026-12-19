@@ -476,11 +476,35 @@ fun GalleryDestinationHost(
             val videoRequest = navState.videoEditorRequest ?: VideoEditorRequest()
             VideoEditorScreen(
                 request = videoRequest,
-                allGalleryMedia = media,
+                allGalleryMedia = visibleMediaState.homeVisibleMedia,
                 onBack = {
                     viewModel.refreshMedia(userInitiated = false)
                     viewModel.navigation.notifyFilesChanged()
                     onBack()
+                },
+                onShowMessage = { actions.showMessage(it) },
+                onSaved = { saved, returnToViewer ->
+                    viewModel.refreshMedia(userInitiated = true)
+                    viewModel.navigation.notifyFilesChanged()
+                    val savedUri = saved.uri.toString()
+                    if (returnToViewer && savedUri.isNotBlank()) {
+                        val existingMatch = media.firstOrNull { it.uri == savedUri }
+                        val savedItem = existingMatch ?: MediaItem(
+                            id = System.currentTimeMillis(),
+                            uri = savedUri,
+                            name = saved.displayName.ifBlank { "Edited Video" },
+                            mimeType = "video/mp4",
+                            dateAddedSeconds = System.currentTimeMillis() / 1000L,
+                            dateTakenMillis = System.currentTimeMillis(),
+                            sizeBytes = saved.sizeBytes,
+                            width = 0,
+                            height = 0,
+                            relativePath = "Movies/EmreGallery/VideoEditor",
+                            isVideo = true
+                        )
+                        onBack()
+                        onOpenInViewer(savedItem, listOf(savedItem) + visibleMediaState.homeVisibleMedia)
+                    }
                 }
             )
         }

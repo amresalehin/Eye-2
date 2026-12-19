@@ -923,34 +923,12 @@ private fun PersonalizeOcrCard(
                             rowModifier = Modifier.testTag("welcome_deep_read_models_row")
                         ) {
                             DeepReadModel.OCR_ONLY_MODELS.forEach { model ->
-                                val isSelected = selectedDeepReadModel == model
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isSelected) Color(0xFF161A20) else Color.White.copy(alpha = 0.35f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) Color(0xFF161A20) else Color(0x33485666)
-                                    ),
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .defaultMinSize(minWidth = 72.dp)
-                                        .clickable { onSelectDeepReadModel(model) }
-                                        .testTag("welcome_deep_read_model_${model.id}")
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp)
-                                    ) {
-                                        Text(
-                                            text = model.shortName,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) Color.White else Color(0xFF14171B)
-                                            )
-                                        )
-                                    }
-                                }
+                                WelcomeOcrOptionPill(
+                                    label = model.shortName,
+                                    isSelected = selectedDeepReadModel == model,
+                                    onClick = { onSelectDeepReadModel(model) },
+                                    testTag = "welcome_deep_read_model_${model.id}"
+                                )
                             }
                         }
                     } else if (selectedEngine == "mlkit") {
@@ -964,34 +942,12 @@ private fun PersonalizeOcrCard(
                             spacing = 8.dp
                         ) {
                             mlKitOptions.forEach { (code, label) ->
-                                val isSelected = code in selectedMlKitLangs
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isSelected) Color(0xFF161A20) else Color.White.copy(alpha = 0.35f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) Color(0xFF161A20) else Color(0x33485666)
-                                    ),
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .defaultMinSize(minWidth = 72.dp)
-                                        .clickable { onToggleMlKitLang(code) }
-                                        .testTag("welcome_mlkit_lang_$code")
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp)
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) Color.White else Color(0xFF14171B)
-                                            )
-                                        )
-                                    }
-                                }
+                                WelcomeOcrOptionPill(
+                                    label = label,
+                                    isSelected = code in selectedMlKitLangs,
+                                    onClick = { onToggleMlKitLang(code) },
+                                    testTag = "welcome_mlkit_lang_$code"
+                                )
                             }
                         }
                     } else if (selectedEngine == "tesseract") {
@@ -1005,34 +961,12 @@ private fun PersonalizeOcrCard(
                             spacing = 8.dp
                         ) {
                             tesseractOptions.forEach { (code, label) ->
-                                val isSelected = code in selectedOcrLangs
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isSelected) Color(0xFF161A20) else Color.White.copy(alpha = 0.35f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) Color(0xFF161A20) else Color(0x33485666)
-                                    ),
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .defaultMinSize(minWidth = 72.dp)
-                                        .clickable { onToggleOcrLang(code) }
-                                        .testTag("welcome_ocr_lang_$code")
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp)
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) Color.White else Color(0xFF14171B)
-                                            )
-                                        )
-                                    }
-                                }
+                                WelcomeOcrOptionPill(
+                                    label = label,
+                                    isSelected = code in selectedOcrLangs,
+                                    onClick = { onToggleOcrLang(code) },
+                                    testTag = "welcome_ocr_lang_$code"
+                                )
                             }
                         }
                     } else {
@@ -1045,34 +979,12 @@ private fun PersonalizeOcrCard(
                             spacing = 8.dp
                         ) {
                             ppOcrOptions.forEach { pack ->
-                                val isSelected = pack.code in selectedPpOcrScriptPacks
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isSelected) Color(0xFF161A20) else Color.White.copy(alpha = 0.35f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) Color(0xFF161A20) else Color(0x33485666)
-                                    ),
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .defaultMinSize(minWidth = 72.dp)
-                                        .clickable { onTogglePpOcrScriptPack(pack.code) }
-                                        .testTag("welcome_ppocr_lang_${pack.code}")
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp)
-                                    ) {
-                                        Text(
-                                            text = pack.title,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) Color.White else Color(0xFF14171B)
-                                            )
-                                        )
-                                    }
-                                }
+                                WelcomeOcrOptionPill(
+                                    label = pack.title,
+                                    isSelected = pack.code in selectedPpOcrScriptPacks,
+                                    onClick = { onTogglePpOcrScriptPack(pack.code) },
+                                    testTag = "welcome_ppocr_lang_${pack.code}"
+                                )
                             }
                         }
                     }
@@ -1576,6 +1488,42 @@ private fun PersonalizeAiConfigCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeOcrOptionPill(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelected) Color(0xFF161A20) else Color(0x12000000),
+        border = BorderStroke(
+            1.dp,
+            if (isSelected) Color(0xFF161A20) else Color(0x22000000)
+        ),
+        modifier = Modifier
+            .height(38.dp)
+            .defaultMinSize(minWidth = 72.dp)
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 14.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) Color.White else Color(0xFF14171B)
+                )
+            )
         }
     }
 }

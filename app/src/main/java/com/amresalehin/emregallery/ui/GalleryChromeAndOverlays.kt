@@ -231,10 +231,10 @@ fun BoxScope.GalleryChromeAndOverlays(
                         } else null,
                         onOpenVideoEditor = if (visibleMediaForCurrentFilter.any { it.uri in navState.homeSelectedUris && it.isVideo }) {
                             {
-                                val selectedItems = visibleMediaForCurrentFilter.filter { it.uri in navState.homeSelectedUris }
-                                if (selectedItems.isNotEmpty()) {
+                                val selectedVideos = visibleMediaForCurrentFilter.filter { it.uri in navState.homeSelectedUris && it.isVideo }
+                                if (selectedVideos.isNotEmpty()) {
                                     onSelectionChange(emptySet())
-                                    onOpenVideoEditorSelected(selectedItems)
+                                    onOpenVideoEditorSelected(selectedVideos)
                                 }
                             }
                         } else null,

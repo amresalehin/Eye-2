@@ -102,15 +102,18 @@ data class ViewerFaceUiState(
 )
 
 @Composable
-fun ViewerButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
+fun ViewerButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color? = null
+) {
+    val iconTint = tint ?: MaterialTheme.colorScheme.onSurface
     IconButton(
         onClick = onClick,
-        modifier = Modifier
-            .padding(horizontal = 3.dp)
-            .background(scheme.surfaceContainerHigh.copy(alpha = 0.94f), CircleShape)
+        modifier = Modifier.padding(horizontal = 2.dp)
     ) {
-        Icon(icon, label, tint = scheme.onSurface)
+        Icon(icon, label, tint = iconTint)
     }
 }
 
@@ -122,27 +125,22 @@ fun ViewerAction(
     tint: Color? = null,
     modifier: Modifier = Modifier
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val actionColor = tint ?: scheme.onSurface
+    val actionColor = tint ?: MaterialTheme.colorScheme.onSurface
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
             .defaultMinSize(minWidth = 54.dp, minHeight = 48.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = scheme.surfaceContainerHigh.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
-            modifier = Modifier.size(46.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(36.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, label, tint = actionColor)
-            }
+            Icon(icon, label, tint = actionColor)
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             color = actionColor,

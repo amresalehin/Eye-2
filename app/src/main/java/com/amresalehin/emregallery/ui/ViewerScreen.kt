@@ -1112,23 +1112,19 @@ fun ViewerScreen(
                 }
             }
 
-            // Theme-aware fullscreen actions stay in the upper corners, away from playback controls.
+            // Transparent fullscreen actions stay in the upper corners, matching the transparent playback bar.
             if (videoState.isFullscreen && showControls) {
-                val fullscreenActionSurface = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
-                val fullscreenActionContent = MaterialTheme.colorScheme.onSurface
-
                 IconButton(
                     onClick = { videoState.isFullscreen = false },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(16.dp)
                         .size(44.dp)
-                        .background(fullscreenActionSurface, CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ArrowBack,
                         contentDescription = "Exit fullscreen",
-                        tint = fullscreenActionContent,
+                        tint = Color.White,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1139,7 +1135,6 @@ fun ViewerScreen(
                         .align(Alignment.TopEnd)
                         .padding(16.dp)
                         .size(44.dp)
-                        .background(fullscreenActionSurface, CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ScreenRotation,
@@ -1148,7 +1143,7 @@ fun ViewerScreen(
                         } else {
                             "Switch to portrait"
                         },
-                        tint = fullscreenActionContent,
+                        tint = Color.White,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1283,7 +1278,7 @@ fun ViewerScreen(
                             onToggleHide = onToggleHide,
                             onToggleArchive = onToggleArchive,
                             onMove = onAddTo,
-                            onEdit = if (!item.isVideo && !isBin) onEdit else null,
+                            onEdit = if (!isAudioItem && !isBin) onEdit else null,
                             onDeletePermanently = if (isBin && onDeletePermanently != null) { { confirmPermanentDelete = true } } else null
                         )
                     }

@@ -49,6 +49,7 @@ fun BoxScope.ViewerEdgeShading(
         modifier = modifier.fillMaxSize()
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val edgeColor = MaterialTheme.colorScheme.background
             val edgeShadeHeight = maxHeight * 0.22f
             Box(
                 Modifier
@@ -58,9 +59,9 @@ fun BoxScope.ViewerEdgeShading(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.62f),
-                                Color.Black.copy(alpha = 0.38f),
-                                Color.Black.copy(alpha = 0.16f),
+                                edgeColor.copy(alpha = 0.68f),
+                                edgeColor.copy(alpha = 0.42f),
+                                edgeColor.copy(alpha = 0.16f),
                                 Color.Transparent
                             )
                         )
@@ -75,9 +76,9 @@ fun BoxScope.ViewerEdgeShading(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.16f),
-                                Color.Black.copy(alpha = 0.42f),
-                                Color.Black.copy(alpha = 0.68f)
+                                edgeColor.copy(alpha = 0.16f),
+                                edgeColor.copy(alpha = 0.44f),
+                                edgeColor.copy(alpha = 0.72f)
                             )
                         )
                     )
@@ -190,7 +191,7 @@ fun ViewerStoryTopBar(
                 .padding(top = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ViewerButton(Icons.Default.ArrowBack, "Close memory", onBack)
+            ViewerButton(Icons.Default.ArrowBack, "Close memory", onBack, tint = Color.White)
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -207,13 +208,14 @@ fun ViewerStoryTopBar(
                     style = MaterialTheme.typography.labelSmall
                 )
             }
-            ViewerButton(Icons.Default.Share, "Share", onShare)
+            ViewerButton(Icons.Default.Share, "Share", onShare, tint = Color.White)
             ViewerButton(
                 icon = if (isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 label = "Favourite",
-                onClick = onToggleFavourite
+                onClick = onToggleFavourite,
+                tint = Color.White
             )
-            ViewerButton(Icons.Default.MoreVert, "More", onMore)
+            ViewerButton(Icons.Default.MoreVert, "More", onMore, tint = Color.White)
         }
     }
 }
