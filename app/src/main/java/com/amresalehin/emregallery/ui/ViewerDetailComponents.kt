@@ -106,14 +106,30 @@ fun ViewerButton(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    tint: Color? = null
+    tint: Color? = null,
+    modifier: Modifier = Modifier
 ) {
-    val iconTint = tint ?: MaterialTheme.colorScheme.onSurface
+    val iconTint = tint ?: Color.White
     IconButton(
         onClick = onClick,
-        modifier = Modifier.padding(horizontal = 2.dp)
+        modifier = modifier.padding(horizontal = 2.dp)
     ) {
-        Icon(icon, label, tint = iconTint)
+        Surface(
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.50f),
+            contentColor = iconTint,
+            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier.size(38.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 
@@ -125,7 +141,7 @@ fun ViewerAction(
     tint: Color? = null,
     modifier: Modifier = Modifier
 ) {
-    val actionColor = tint ?: MaterialTheme.colorScheme.onSurface
+    val actionColor = tint ?: Color.White
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier

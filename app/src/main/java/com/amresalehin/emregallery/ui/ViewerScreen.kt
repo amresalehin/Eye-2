@@ -60,6 +60,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1086,11 +1090,6 @@ fun ViewerScreen(
                 )
             }
 
-            // Edge gradient shading behind top and bottom bars (hidden in fullscreen or when sheet rises)
-            if (!videoState.isFullscreen) {
-                ViewerEdgeShading(visible = ((showControls && !isStoryMode) || (isStoryMode && !isStoryHolding && !showEndOfStory)) && !isClosing)
-            }
-
             // Top App Bar in standard or story view
             if (!videoState.isFullscreen) {
                 if (isStoryMode) {
@@ -1138,41 +1137,31 @@ fun ViewerScreen(
                 }
             }
 
-            // Transparent fullscreen actions stay in the upper corners, matching the transparent playback bar.
+            // Floating dark-translucent fullscreen actions in the upper corners, matching the playback pill.
             if (videoState.isFullscreen && showControls) {
-                IconButton(
+                ViewerButton(
+                    icon = Icons.Outlined.ArrowBack,
+                    label = "Exit fullscreen",
                     onClick = { videoState.isFullscreen = false },
+                    tint = Color.White,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(16.dp)
-                        .size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowBack,
-                        contentDescription = "Exit fullscreen",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                        .padding(12.dp)
+                )
 
-                IconButton(
+                ViewerButton(
+                    icon = Icons.Outlined.ScreenRotation,
+                    label = if (isFullscreenPortrait) {
+                        "Switch to landscape"
+                    } else {
+                        "Switch to portrait"
+                    },
                     onClick = toggleFullscreenOrientation,
+                    tint = Color.White,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ScreenRotation,
-                        contentDescription = if (isFullscreenPortrait) {
-                            "Switch to landscape"
-                        } else {
-                            "Switch to portrait"
-                        },
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                        .padding(12.dp)
+                )
             }
 
             // Coordinated bottom controls cluster: Video Player Controls Bar stacked cleanly above ViewerBottomActionBar.
@@ -1726,7 +1715,7 @@ fun ViewerScreen(
     if (confirmMoveToBin) {
         AlertDialog(
             onDismissRequest = { confirmMoveToBin = false },
-            icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+            icon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
             title = { Text("Move to Bin?") },
             text = { Text("Move \"${item.name}\" to the device Bin? You can restore it later from the Bin.") },
             confirmButton = {
@@ -1755,7 +1744,7 @@ fun ViewerScreen(
     if (confirmPermanentDelete) {
         AlertDialog(
             onDismissRequest = { confirmPermanentDelete = false },
-            icon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+            icon = { Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
             title = { Text("Delete permanently?") },
             text = { Text("Permanently delete \"${item.name}\" from this device? This action cannot be undone.") },
             confirmButton = {

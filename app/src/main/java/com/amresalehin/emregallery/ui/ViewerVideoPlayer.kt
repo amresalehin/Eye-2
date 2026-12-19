@@ -15,6 +15,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import android.os.Handler
@@ -37,14 +38,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -2197,11 +2200,7 @@ fun VideoPlayerControlsBar(
     val isPlaying = videoState.isPlaying
     val isMuted = videoState.isMuted
     val isFullscreen = videoState.isFullscreen
-    val controlContentColor = if (isFullscreen) {
-        Color.White
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    val controlContentColor = Color.White
 
     Surface(
         modifier = modifier
@@ -2213,8 +2212,9 @@ fun VideoPlayerControlsBar(
             )
             .padding(horizontal = 14.dp, vertical = 4.dp),
         shape = RoundedCornerShape(26.dp),
-        color = Color.Transparent,
+        color = Color.Black.copy(alpha = 0.56f),
         contentColor = controlContentColor,
+        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.15f)),
         tonalElevation = 0.dp
     ) {
         Row(
@@ -2230,9 +2230,9 @@ fun VideoPlayerControlsBar(
                     modifier = Modifier.size(42.dp)
                 ) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                         contentDescription = if (isPlaying) "Pause media" else "Play media",
-                        tint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface,
+                        tint = controlContentColor,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -2254,9 +2254,9 @@ fun VideoPlayerControlsBar(
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            imageVector = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
                             contentDescription = if (isMuted) "Unmute media" else "Mute media",
-                            tint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface,
+                            tint = controlContentColor,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -2267,9 +2267,9 @@ fun VideoPlayerControlsBar(
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.PictureInPictureAlt,
+                                imageVector = Icons.Outlined.PictureInPictureAlt,
                                 contentDescription = "Enter picture-in-picture",
-                                tint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface,
+                                tint = controlContentColor,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -2287,9 +2287,9 @@ fun VideoPlayerControlsBar(
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
-                            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            imageVector = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
                             contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                            tint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface,
+                            tint = controlContentColor,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -2304,9 +2304,9 @@ fun VideoPlayerControlsBar(
                     modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
+                        imageVector = Icons.Outlined.MoreVert,
                         contentDescription = "Playback options",
-                        tint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface
+                        tint = controlContentColor
                     )
                 }
 
