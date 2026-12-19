@@ -33,6 +33,32 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.amresalehin.emregallery.data.MediaItem
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.PhotoAlbum
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
+import java.io.File
 
 /**
  * Top and bottom edge gradient shading behind the overlay controls.
@@ -588,10 +614,10 @@ fun ViewerBottomActionBar(
                 modifier = Modifier.testTag("viewer_archive_button")
             )
 
-            // Move button (for move to folder)
+            // Album button (adds/removes from virtual custom albums)
             ViewerAction(
-                icon = Icons.Default.DriveFileMove,
-                label = "Move",
+                icon = Icons.Default.PhotoAlbum,
+                label = "Album",
                 onClick = onMove,
                 modifier = Modifier.testTag("viewer_move_button")
             )
@@ -607,71 +633,347 @@ fun ViewerBottomActionBar(
     }
 }
 
+private data class ViewerMoreTile(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit
+)
+
 /**
- * Bottom sheet for extra media actions (Archive, Lock, Bin, Move to folder, Info).
+ * 2-tile-per-row overflow menu for Viewer actions not already exposed on the main bars.
+ * In Story mode (where the bottom bar is hidden), Quick Actions are included at the top.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ViewerMoreBottomSheet(
+    itemName: String = "",
     isBin: Boolean,
     isHidden: Boolean,
     isArchived: Boolean,
+    isVideo: Boolean = false,
+    isAudio: Boolean = false,
+    isStoryMode: Boolean = false,
     onToggleBin: () -> Unit,
     onToggleHide: () -> Unit,
     onToggleArchive: () -> Unit,
     onMove: (() -> Unit)? = null,
     onDeletePermanently: (() -> Unit)? = null,
     onShowDetails: () -> Unit,
+    onRename: (() -> Unit)? = null,
+    onMoveToFolder: (() -> Unit)? = null,
+    onCopyToFolder: (() -> Unit)? = null,
+    onRevealInFiles: (() -> Unit)? = null,
+    onConvertCompress: (() -> Unit)? = null,
+    onSetAsWallpaper: (() -> Unit)? = null,
+    onPrint: (() -> Unit)? = null,
+    onOpenWith: (() -> Unit)? = null,
+    onCopyMedia: (() -> Unit)? = null,
+    onCopyPath: (() -> Unit)? = null,
+    onAddShortcut: (() -> Unit)? = null,
+    onOpenMap: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        if (isBin) {
-            ListItem(
-                headlineContent = { Text("Restore to gallery") },
-                leadingContent = { Icon(Icons.Default.Restore, null) },
-                modifier = Modifier.clickable { onDismiss(); onToggleBin() }
-            )
-            if (onDeletePermanently != null) {
-                ListItem(
-                    headlineContent = { Text("Delete permanently from device") },
-                    leadingContent = { Icon(Icons.Default.DeleteForever, null, tint = MaterialTheme.colorScheme.onSurface) },
-                    modifier = Modifier.clickable { onDismiss(); onDeletePermanently() }
-                )
+    val storyActions = remember(isStoryMode, isBin, isHidden, isArchived, onMove, onDeletePermanently) {
+        if (!isStoryMode) {
+            emptyList()
+        } else if (isBin) {
+            buildList {
+                add(ViewerMoreTile("Restore", "Return to gallery", Icons.Default.Restore) { onDismiss(); onToggleBin() })
+                if (onDeletePermanently != null) {
+                    add(ViewerMoreTile("Delete Forever", "Remove permanently", Icons.Default.DeleteForever) { onDismiss(); onDeletePermanently() })
+                }
             }
         } else {
-            if (onMove != null) {
-                ListItem(
-                    headlineContent = { Text("Move to folder / album") },
-                    leadingContent = { Icon(Icons.Default.DriveFileMove, null) },
-                    modifier = Modifier.clickable { onDismiss(); onMove() }
+            buildList {
+                if (onMove != null) {
+                    add(ViewerMoreTile("Add To Album", "Virtual albums", Icons.Default.PhotoAlbum) { onDismiss(); onMove() })
+                }
+                add(
+                    ViewerMoreTile(
+                        title = if (isHidden) "Unlock" else "Lock",
+                        subtitle = if (isHidden) "Return to gallery" else "Locked folder",
+                        icon = if (isHidden) Icons.Default.LockOpen else Icons.Default.Lock
+                    ) { onDismiss(); onToggleHide() }
                 )
+                add(
+                    ViewerMoreTile(
+                        title = if (isArchived) "Unarchive" else "Archive",
+                        subtitle = if (isArchived) "Restore to grid" else "Hide from grid",
+                        icon = if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive
+                    ) { onDismiss(); onToggleArchive() }
+                )
+                add(ViewerMoreTile("Move To Bin", "Delete item", Icons.Default.Delete) { onDismiss(); onToggleBin() })
             }
-            ListItem(
-                headlineContent = { Text(if (isHidden) "Unhide (return to gallery)" else "Move to Locked folder") },
-                leadingContent = { Icon(if (isHidden) Icons.Default.Visibility else Icons.Default.Lock, null) },
-                modifier = Modifier.clickable { onDismiss(); onToggleHide() }
-            )
-            ListItem(
-                headlineContent = { Text(if (isArchived) "Unarchive" else "Archive") },
-                leadingContent = { Icon(Icons.Default.Archive, null) },
-                modifier = Modifier.clickable { onDismiss(); onToggleArchive() }
-            )
-            ListItem(
-                headlineContent = { Text("Move to Bin") },
-                leadingContent = { Icon(Icons.Default.Delete, null) },
-                modifier = Modifier.clickable { onDismiss(); onToggleBin() }
-            )
         }
-        ListItem(
-            headlineContent = { Text("Media information") },
-            leadingContent = { Icon(Icons.Default.Info, null) },
-            modifier = Modifier.clickable { onDismiss(); onShowDetails() }
+    }
+
+    val fileAndFolderTiles = buildList {
+        if (!isBin) {
+            if (onRename != null) {
+                add(ViewerMoreTile("Rename", "Change file name", Icons.Default.Edit) { onDismiss(); onRename() })
+            }
+            if (onMoveToFolder != null) {
+                add(ViewerMoreTile("Move To Folder", "Device storage", Icons.Default.DriveFileMove) { onDismiss(); onMoveToFolder() })
+            }
+            if (onCopyToFolder != null) {
+                add(ViewerMoreTile("Copy To Folder", "Duplicate file", Icons.Default.Folder) { onDismiss(); onCopyToFolder() })
+            }
+        }
+        if (onRevealInFiles != null) {
+            add(ViewerMoreTile("Reveal In Files", "File Explorer", Icons.Default.FolderOpen) { onDismiss(); onRevealInFiles() })
+        }
+    }
+
+    val exportAndShareTiles = buildList {
+        if (!isVideo && !isAudio && !isBin && onConvertCompress != null) {
+            add(ViewerMoreTile("Convert", "Format & compress", Icons.Default.CompareArrows) { onDismiss(); onConvertCompress() })
+        }
+        if (!isVideo && !isAudio && onSetAsWallpaper != null) {
+            add(ViewerMoreTile("Set As Wallpaper", "Home or lock", Icons.Default.Image) { onDismiss(); onSetAsWallpaper() })
+        }
+        if (!isVideo && !isAudio && onPrint != null) {
+            add(ViewerMoreTile("Print", "System print", Icons.Default.InsertDriveFile) { onDismiss(); onPrint() })
+        }
+        if (onOpenWith != null) {
+            add(ViewerMoreTile("Open With", "External app", Icons.Default.ExitToApp) { onDismiss(); onOpenWith() })
+        }
+        if (onCopyMedia != null) {
+            add(ViewerMoreTile("Copy Media", "To clipboard", Icons.Default.ContentCopy) { onDismiss(); onCopyMedia() })
+        }
+        if (onCopyPath != null) {
+            add(ViewerMoreTile("Copy Path", "Storage path", Icons.Default.Description) { onDismiss(); onCopyPath() })
+        }
+        if (!isBin && onAddShortcut != null) {
+            add(ViewerMoreTile("Add Shortcut", "Pin to home", Icons.Default.PushPin) { onDismiss(); onAddShortcut() })
+        }
+    }
+
+    val inspectTiles = buildList {
+        add(ViewerMoreTile("Media Info", "Details & EXIF", Icons.Default.Info) { onDismiss(); onShowDetails() })
+        if (onOpenMap != null) {
+            add(ViewerMoreTile("View On Map", "Show location", Icons.Default.Map) { onDismiss(); onOpenMap() })
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 620.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "More Options",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (itemName.isNotBlank()) {
+                    Text(
+                        text = itemName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (storyActions.isNotEmpty()) {
+                ViewerMoreTileSection(header = "Quick Actions", tiles = storyActions)
+            }
+            if (fileAndFolderTiles.isNotEmpty()) {
+                ViewerMoreTileSection(header = "File & Folder", tiles = fileAndFolderTiles)
+            }
+            if (exportAndShareTiles.isNotEmpty()) {
+                ViewerMoreTileSection(header = "Export & Share", tiles = exportAndShareTiles)
+            }
+            if (inspectTiles.isNotEmpty()) {
+                ViewerMoreTileSection(header = "Inspect", tiles = inspectTiles)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewerMoreTileSection(
+    header: String,
+    tiles: List<ViewerMoreTile>
+) {
+    val tileTint = MaterialTheme.colorScheme.onSurface
+    val tileBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = header,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        ListItem(
-            headlineContent = { Text("Cancel") },
-            leadingContent = { Icon(Icons.Default.Close, null) },
-            modifier = Modifier.clickable { onDismiss() }
-        )
-        Spacer(Modifier.height(24.dp))
+        tiles.chunked(2).forEach { rowTiles ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowTiles.forEach { tile ->
+                    CollectionTile(
+                        title = tile.title,
+                        count = tile.subtitle,
+                        icon = tile.icon,
+                        iconTint = tileTint,
+                        iconBg = tileBg,
+                        onClick = tile.onClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ViewerRenameDialog(
+    currentName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var nameInput by remember(currentName) { mutableStateOf(currentName) }
+    val trimmed = nameInput.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+        title = { Text("Rename File") },
+        text = {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                singleLine = true,
+                label = { Text("File Name") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = trimmed.isNotEmpty() && trimmed != currentName,
+                onClick = { onConfirm(trimmed) }
+            ) {
+                Text("Rename")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ViewerDeviceFolderPickerSheet(
+    title: String,
+    folderPaths: List<String>,
+    rootDirPath: String,
+    onSelectFolder: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filteredFolders = remember(folderPaths, query) {
+        val q = query.trim()
+        if (q.isEmpty()) folderPaths
+        else folderPaths.filter { it.contains(q, ignoreCase = true) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            PeopleSheetSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "Search device folders..."
+            )
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(filteredFolders, key = { it }) { relPath ->
+                    val displayName = relPath.trimEnd('/').substringAfterLast('/').ifBlank { relPath }
+                    Surface(
+                        onClick = {
+                            val dir = File(rootDirPath, relPath.trim('/'))
+                            if (!dir.exists()) dir.mkdirs()
+                            onSelectFolder(dir.absolutePath)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = relPath.trimEnd('/'),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

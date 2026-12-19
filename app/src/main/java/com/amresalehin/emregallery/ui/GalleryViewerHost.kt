@@ -140,6 +140,24 @@ fun GalleryViewerHost(
                     actions.moveToDeviceTrash(others)
                 }
             },
+            onConvertCompress = if (!isItemBinned && !activeViewerMedia.isVideo) {
+                {
+                    viewModel.navigation.openImageToolbox(
+                        items = listOf(activeViewerMedia),
+                        initialTool = ImageToolboxTool.RESIZE_COMPRESS,
+                        returnToViewerOnSave = true
+                    )
+                }
+            } else null,
+            onRevealInFiles = {
+                onBack()
+                viewModel.navigation.navigateTo(Destination.FILES)
+            },
+            onRefreshMedia = {
+                viewModel.refreshMedia(userInitiated = true)
+                viewModel.navigation.notifyFilesChanged()
+            },
+            onShowMessage = { msg -> actions.showMessage(msg) },
             transitionProgress = viewerTransitionProgress
     )
 }

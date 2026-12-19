@@ -105,6 +105,26 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import android.graphics.BitmapFactory
+import android.os.CancellationSignal
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import android.print.pdf.PrintedPdfDocument
+import android.provider.MediaStore
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import com.amresalehin.emregallery.files.ClipboardOperation
+import com.amresalehin.emregallery.files.ConflictPolicy
+import com.amresalehin.emregallery.files.FileClipboard
+import com.amresalehin.emregallery.files.FileExplorerEngine
+import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Returns true when a media item's vertical axis is its longer axis.
@@ -171,6 +191,10 @@ fun ViewerScreen(
     onOpenTag: (String) -> Unit = {},
     onOpenAlbum: (String) -> Unit = {},
     onKeepOnlyStackPhoto: ((List<MediaItem>) -> Unit)? = null,
+    onConvertCompress: (() -> Unit)? = null,
+    onRevealInFiles: (() -> Unit)? = null,
+    onRefreshMedia: (() -> Unit)? = null,
+    onShowMessage: ((String) -> Unit)? = null,
     transitionProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) }
 ) {
     val context = LocalContext.current
@@ -333,6 +357,8 @@ fun ViewerScreen(
 
     // "More" bottom sheet state
     var showMore by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var folderTransferIsMove by remember { mutableStateOf<Boolean?>(null) }
     var confirmPermanentDelete by remember { mutableStateOf(false) }
     var confirmMoveToBin by remember { mutableStateOf(false) }
 
@@ -1495,12 +1521,110 @@ fun ViewerScreen(
         }
     }
 
-    // "More" options modal bottom sheet
+    val notifyViewerMessage: (String) -> Unit = { msg ->
+        if (onShowMessage != null) {
+            onShowMessage(msg)
+        } else {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val resolveItemFilePath: () -> String? = {
+        resolveViewerAbsolutePath(context, item)
+    }
+
+    val handleOpenWith: () -> Unit = {
+        runCatching {
+            val uri = Uri.parse(item.uri)
+            val mime = item.mimeType?.takeIf { it.isNotBlank() }
+                ?: if (item.isVideo) "video/*" else if (isAudioItem) "audio/*" else "image/*"
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(viewIntent, "Open With"))
+        }.onFailure {
+            notifyViewerMessage("No compatible app found")
+        }
+    }
+
+    val handleSetAsWallpaper: () -> Unit = {
+        runCatching {
+            val uri = Uri.parse(item.uri)
+            val mime = item.mimeType?.takeIf { it.isNotBlank() } ?: "image/*"
+            val attachIntent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+                setDataAndType(uri, mime)
+                putExtra("mimeType", mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(attachIntent, "Set As"))
+        }.onFailure {
+            notifyViewerMessage("Unable to open wallpaper chooser")
+        }
+    }
+
+    val handlePrintImage: () -> Unit = {
+        runCatching {
+            printViewerImage(context, item)
+        }.onFailure {
+            notifyViewerMessage("Unable to print image")
+        }
+    }
+
+    val handleCopyMediaToClipboard: () -> Unit = {
+        runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, item.name, Uri.parse(item.uri)))
+            notifyViewerMessage("Copied to clipboard")
+        }.onFailure {
+            notifyViewerMessage("Could not copy media")
+        }
+    }
+
+    val handleCopyFilePath: () -> Unit = {
+        val path = resolveItemFilePath() ?: "${item.relativePath.trimEnd('/')}/${item.name}"
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("File Path", path))
+        notifyViewerMessage("Path copied")
+    }
+
+    val handleAddHomeShortcut: () -> Unit = {
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+            notifyViewerMessage("Launcher does not support pinned shortcuts")
+        } else {
+            runCatching {
+                val uri = Uri.parse(item.uri)
+                val mime = item.mimeType?.takeIf { it.isNotBlank() }
+                    ?: if (item.isVideo) "video/*" else "image/*"
+                val launchIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    setPackage(context.packageName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val shortcut = ShortcutInfoCompat.Builder(context, "media_${item.id}_${item.uri.hashCode()}")
+                    .setShortLabel(item.name.substringBeforeLast('.').ifBlank { item.name }.take(24))
+                    .setLongLabel(item.name)
+                    .setIcon(IconCompat.createWithResource(context, context.applicationInfo.icon))
+                    .setIntent(launchIntent)
+                    .build()
+                ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+                notifyViewerMessage("Shortcut requested")
+            }.onFailure {
+                notifyViewerMessage("Could not create shortcut")
+            }
+        }
+    }
+
+    // "More" options modal bottom sheet (2-tile-per-row Title Case style)
     if (showMore) {
         ViewerMoreBottomSheet(
+            itemName = item.name,
             isBin = isBin,
             isHidden = isHidden,
             isArchived = isArchived,
+            isVideo = item.isVideo,
+            isAudio = isAudioItem,
+            isStoryMode = isStoryMode,
             onToggleBin = {
                 if (isBin) {
                     onToggleBin()
@@ -1513,7 +1637,88 @@ fun ViewerScreen(
             onMove = onAddTo,
             onDeletePermanently = if (isBin && onDeletePermanently != null) { { confirmPermanentDelete = true } } else null,
             onShowDetails = { if (!showDetails) onToggleDetails() },
+            onRename = if (!isBin && !isRemoteStream) { { showRenameDialog = true } } else null,
+            onMoveToFolder = if (!isBin && !isRemoteStream) { { folderTransferIsMove = true } } else null,
+            onCopyToFolder = if (!isBin && !isRemoteStream) { { folderTransferIsMove = false } } else null,
+            onRevealInFiles = onRevealInFiles,
+            onConvertCompress = if (!item.isVideo && !isAudioItem && !isBin) onConvertCompress else null,
+            onSetAsWallpaper = if (!item.isVideo && !isAudioItem) handleSetAsWallpaper else null,
+            onPrint = if (!item.isVideo && !isAudioItem) handlePrintImage else null,
+            onOpenWith = handleOpenWith,
+            onCopyMedia = handleCopyMediaToClipboard,
+            onCopyPath = handleCopyFilePath,
+            onAddShortcut = if (!isBin && !isRemoteStream) handleAddHomeShortcut else null,
+            onOpenMap = if (!isRemoteStream) onOpenMap else null,
             onDismiss = { showMore = false }
+        )
+    }
+
+    if (showRenameDialog) {
+        ViewerRenameDialog(
+            currentName = item.name,
+            onConfirm = { newName ->
+                showRenameDialog = false
+                coroutineScope.launch {
+                    val srcPath = withContext(Dispatchers.IO) { resolveItemFilePath() }
+                    if (srcPath.isNullOrBlank()) {
+                        notifyViewerMessage("File path unavailable for rename")
+                        return@launch
+                    }
+                    val result = withContext(Dispatchers.IO) {
+                        FileExplorerEngine.rename(srcPath, newName)
+                    }
+                    if (result.affectedPaths.isNotEmpty()) {
+                        FileExplorerEngine.notifyMediaScanner(context, result.affectedPaths)
+                    }
+                    if (result.successCount > 0) {
+                        onRefreshMedia?.invoke()
+                    }
+                    notifyViewerMessage(result.message)
+                }
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
+    val pendingIsMove = folderTransferIsMove
+    if (pendingIsMove != null) {
+        val rootDirPath = remember { Environment.getExternalStorageDirectory().absolutePath }
+        val deviceFolderOptions = remember(items) {
+            val defaults = listOf("DCIM/Camera", "Pictures", "Movies", "Download")
+            (items.map { it.relativePath.trimEnd('/') }.filter { it.isNotBlank() } + defaults)
+                .distinct()
+                .sorted()
+        }
+        ViewerDeviceFolderPickerSheet(
+            title = if (pendingIsMove) "Move To Folder" else "Copy To Folder",
+            folderPaths = deviceFolderOptions,
+            rootDirPath = rootDirPath,
+            onSelectFolder = { targetDirPath ->
+                folderTransferIsMove = null
+                coroutineScope.launch {
+                    val srcPath = withContext(Dispatchers.IO) { resolveItemFilePath() }
+                    if (srcPath.isNullOrBlank()) {
+                        notifyViewerMessage("File path unavailable")
+                        return@launch
+                    }
+                    val op = if (pendingIsMove) ClipboardOperation.MOVE else ClipboardOperation.COPY
+                    val result = withContext(Dispatchers.IO) {
+                        FileExplorerEngine.pasteClipboardSuspend(
+                            clipboard = FileClipboard(op, listOf(srcPath)),
+                            destinationDirPath = targetDirPath,
+                            defaultPolicy = ConflictPolicy.RENAME
+                        )
+                    }
+                    if (result.affectedPaths.isNotEmpty()) {
+                        FileExplorerEngine.notifyMediaScanner(context, result.affectedPaths)
+                    }
+                    if (result.successCount > 0) {
+                        onRefreshMedia?.invoke()
+                    }
+                    notifyViewerMessage(result.message)
+                }
+            },
+            onDismiss = { folderTransferIsMove = null }
         )
     }
 
@@ -2373,4 +2578,110 @@ private suspend fun shareRemoteStreamMediaItem(context: Context, item: MediaItem
             )
         )
     }
+}
+
+
+private fun resolveViewerAbsolutePath(context: Context, item: MediaItem): String? {
+    val uri = runCatching { Uri.parse(item.uri) }.getOrNull()
+    if (uri != null && uri.scheme == "file") {
+        val p = uri.path
+        if (!p.isNullOrBlank() && File(p).exists()) return p
+    }
+    if (uri != null && uri.scheme == "content") {
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (idx >= 0) {
+                        val path = cursor.getString(idx)
+                        if (!path.isNullOrBlank() && File(path).exists()) return path
+                    }
+                }
+            }
+        }
+    }
+    val fallback = File(
+        Environment.getExternalStorageDirectory(),
+        "${item.relativePath.trimEnd('/')}/${item.name}"
+    )
+    return if (fallback.exists()) fallback.absolutePath else null
+}
+
+private fun printViewerImage(context: Context, item: MediaItem) {
+    val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+    val uri = Uri.parse(item.uri)
+    val jobName = item.name.ifBlank { "Image" }
+    val adapter = object : PrintDocumentAdapter() {
+        private var pdfDoc: PrintedPdfDocument? = null
+
+        override fun onLayout(
+            oldAttributes: PrintAttributes?,
+            newAttributes: PrintAttributes,
+            cancellationSignal: CancellationSignal?,
+            callback: LayoutResultCallback,
+            extras: android.os.Bundle?
+        ) {
+            pdfDoc = PrintedPdfDocument(context, newAttributes)
+            if (cancellationSignal?.isCanceled == true) {
+                callback.onLayoutCancelled()
+                return
+            }
+            val info = PrintDocumentInfo.Builder("$jobName.pdf")
+                .setContentType(PrintDocumentInfo.CONTENT_TYPE_PHOTO)
+                .setPageCount(1)
+                .build()
+            callback.onLayoutFinished(info, true)
+        }
+
+        override fun onWrite(
+            pages: Array<out PageRange>?,
+            destination: ParcelFileDescriptor,
+            cancellationSignal: CancellationSignal?,
+            callback: WriteResultCallback
+        ) {
+            val doc = pdfDoc ?: run {
+                callback.onWriteFailed("Print document unavailable")
+                return
+            }
+            val bitmap = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+            if (bitmap == null) {
+                callback.onWriteFailed("Could not decode image")
+                return
+            }
+            try {
+                val page = doc.startPage(0)
+                val canvas = page.canvas
+                val scale = minOf(
+                    canvas.width.toFloat() / bitmap.width.coerceAtLeast(1),
+                    canvas.height.toFloat() / bitmap.height.coerceAtLeast(1)
+                )
+                val drawW = bitmap.width * scale
+                val drawH = bitmap.height * scale
+                val left = (canvas.width - drawW) / 2f
+                val top = (canvas.height - drawH) / 2f
+                val dst = android.graphics.RectF(left, top, left + drawW, top + drawH)
+                canvas.drawBitmap(bitmap, null, dst, null)
+                doc.finishPage(page)
+                FileOutputStream(destination.fileDescriptor).use { out ->
+                    doc.writeTo(out)
+                }
+                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+            } catch (e: Exception) {
+                callback.onWriteFailed(e.message ?: "Print failed")
+            } finally {
+                bitmap.recycle()
+                doc.close()
+                pdfDoc = null
+            }
+        }
+    }
+    printManager.print(jobName, adapter, PrintAttributes.Builder().build())
 }
