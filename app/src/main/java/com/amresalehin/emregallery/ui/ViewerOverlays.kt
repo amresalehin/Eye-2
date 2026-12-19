@@ -12,20 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.PhotoAlbum
-import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.*
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.*
@@ -94,9 +81,9 @@ fun ViewerTopAppBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ViewerButton(Icons.Outlined.ArrowBack, "Back", onBack)
+        ViewerButton(Icons.Default.ArrowBack, "Back", onBack)
         Spacer(Modifier.weight(1f))
-        ViewerButton(Icons.Outlined.Share, "Share", onShare)
+        ViewerButton(Icons.Default.Share, "Share", onShare)
         if (showFavourite) {
             ViewerButton(
                 icon = if (isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -105,7 +92,7 @@ fun ViewerTopAppBar(
             )
         }
         if (showMore) {
-            ViewerButton(Icons.Outlined.MoreVert, "More", onMore)
+            ViewerButton(Icons.Default.MoreVert, "More", onMore)
         }
     }
 }
@@ -177,7 +164,7 @@ fun ViewerStoryTopBar(
                 .padding(top = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ViewerButton(Icons.Outlined.ArrowBack, "Close memory", onBack, tint = Color.White)
+            ViewerButton(Icons.Default.ArrowBack, "Close memory", onBack, tint = Color.White)
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 val storyTextShadow = Shadow(
@@ -199,14 +186,14 @@ fun ViewerStoryTopBar(
                     style = MaterialTheme.typography.labelSmall.copy(shadow = storyTextShadow)
                 )
             }
-            ViewerButton(Icons.Outlined.Share, "Share", onShare, tint = Color.White)
+            ViewerButton(Icons.Default.Share, "Share", onShare, tint = Color.White)
             ViewerButton(
                 icon = if (isFavourite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 label = "Favourite",
                 onClick = onToggleFavourite,
                 tint = Color.White
             )
-            ViewerButton(Icons.Outlined.MoreVert, "More", onMore, tint = Color.White)
+            ViewerButton(Icons.Default.MoreVert, "More", onMore, tint = Color.White)
         }
     }
 }
@@ -529,43 +516,33 @@ fun ViewerBottomActionBar(
     onDeletePermanently: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = Color.Black.copy(alpha = 0.56f),
-        contentColor = Color.White,
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.15f)),
-        tonalElevation = 0.dp
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isBin) {
+        if (isBin) {
+            ViewerAction(
+                icon = Icons.Default.Restore,
+                label = "Restore",
+                onClick = onToggleBin,
+                modifier = Modifier.testTag("viewer_restore_button")
+            )
+            if (onDeletePermanently != null) {
                 ViewerAction(
-                    icon = Icons.Outlined.Restore,
-                    label = "Restore",
-                    onClick = onToggleBin,
-                    modifier = Modifier.testTag("viewer_restore_button")
+                    icon = Icons.Default.DeleteForever,
+                    label = "Delete permanently",
+                    onClick = onDeletePermanently,
+                    modifier = Modifier.testTag("viewer_delete_permanently_button")
                 )
-                if (onDeletePermanently != null) {
-                    ViewerAction(
-                        icon = Icons.Outlined.DeleteForever,
-                        label = "Delete permanently",
-                        onClick = onDeletePermanently,
-                        modifier = Modifier.testTag("viewer_delete_permanently_button")
-                    )
-                }
+            }
         } else {
             // Edit button (launches full bundled ImageToolbox)
             if (onEdit != null) {
                 ViewerAction(
-                    icon = Icons.Outlined.Tune,
+                    icon = Icons.Default.Tune,
                     label = "Edit",
                     onClick = onEdit,
                     modifier = Modifier.testTag("viewer_edit_button")
@@ -574,7 +551,7 @@ fun ViewerBottomActionBar(
 
             // Lock button
             ViewerAction(
-                icon = if (isHidden) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                icon = if (isHidden) Icons.Default.LockOpen else Icons.Default.Lock,
                 label = if (isHidden) "Unlock" else "Lock",
                 onClick = onToggleHide,
                 modifier = Modifier.testTag("viewer_lock_button")
@@ -582,7 +559,7 @@ fun ViewerBottomActionBar(
 
             // Archive button
             ViewerAction(
-                icon = if (isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                icon = if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
                 label = if (isArchived) "Unarchive" else "Archive",
                 onClick = onToggleArchive,
                 modifier = Modifier.testTag("viewer_archive_button")
@@ -590,7 +567,7 @@ fun ViewerBottomActionBar(
 
             // Album button (adds/removes from virtual custom albums)
             ViewerAction(
-                icon = Icons.Outlined.PhotoAlbum,
+                icon = Icons.Default.PhotoAlbum,
                 label = "Album",
                 onClick = onMove,
                 modifier = Modifier.testTag("viewer_move_button")
@@ -598,12 +575,11 @@ fun ViewerBottomActionBar(
 
             // Delete button
             ViewerAction(
-                icon = Icons.Outlined.DeleteOutline,
+                icon = Icons.Default.Delete,
                 label = "Delete",
                 onClick = onToggleBin,
                 modifier = Modifier.testTag("viewer_delete_button")
             )
-        }
         }
     }
 }
@@ -654,31 +630,31 @@ fun ViewerMoreBottomSheet(
             emptyList()
         } else if (isBin) {
             buildList {
-                add(ViewerMoreTile("Restore", "Return to gallery", Icons.Outlined.Restore) { onDismiss(); onToggleBin() })
+                add(ViewerMoreTile("Restore", "Return to gallery", Icons.Default.Restore) { onDismiss(); onToggleBin() })
                 if (onDeletePermanently != null) {
-                    add(ViewerMoreTile("Delete Forever", "Remove permanently", Icons.Outlined.DeleteForever) { onDismiss(); onDeletePermanently() })
+                    add(ViewerMoreTile("Delete Forever", "Remove permanently", Icons.Default.DeleteForever) { onDismiss(); onDeletePermanently() })
                 }
             }
         } else {
             buildList {
                 if (onMove != null) {
-                    add(ViewerMoreTile("Add To Album", "Virtual albums", Icons.Outlined.PhotoAlbum) { onDismiss(); onMove() })
+                    add(ViewerMoreTile("Add To Album", "Virtual albums", Icons.Default.PhotoAlbum) { onDismiss(); onMove() })
                 }
                 add(
                     ViewerMoreTile(
                         title = if (isHidden) "Unlock" else "Lock",
                         subtitle = if (isHidden) "Return to gallery" else "Locked folder",
-                        icon = if (isHidden) Icons.Outlined.LockOpen else Icons.Outlined.Lock
+                        icon = if (isHidden) Icons.Default.LockOpen else Icons.Default.Lock
                     ) { onDismiss(); onToggleHide() }
                 )
                 add(
                     ViewerMoreTile(
                         title = if (isArchived) "Unarchive" else "Archive",
                         subtitle = if (isArchived) "Restore to grid" else "Hide from grid",
-                        icon = if (isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive
+                        icon = if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive
                     ) { onDismiss(); onToggleArchive() }
                 )
-                add(ViewerMoreTile("Move To Bin", "Delete item", Icons.Outlined.DeleteOutline) { onDismiss(); onToggleBin() })
+                add(ViewerMoreTile("Move To Bin", "Delete item", Icons.Default.Delete) { onDismiss(); onToggleBin() })
             }
         }
     }
@@ -725,7 +701,7 @@ fun ViewerMoreBottomSheet(
     }
 
     val inspectTiles = buildList {
-        add(ViewerMoreTile("Media Info", "Details & EXIF", Icons.Outlined.Info) { onDismiss(); onShowDetails() })
+        add(ViewerMoreTile("Media Info", "Details & EXIF", Icons.Default.Info) { onDismiss(); onShowDetails() })
         if (onOpenMap != null) {
             add(ViewerMoreTile("View On Map", "Show location", Icons.Default.Map) { onDismiss(); onOpenMap() })
         }

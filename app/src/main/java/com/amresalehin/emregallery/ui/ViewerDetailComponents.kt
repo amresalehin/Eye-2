@@ -30,6 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -102,6 +105,31 @@ data class ViewerFaceUiState(
 )
 
 @Composable
+fun ShadowedViewerIcon(
+    icon: ImageVector,
+    contentDescription: String?,
+    tint: Color = Color.White,
+    modifier: Modifier = Modifier
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.Black.copy(alpha = 0.48f),
+            modifier = modifier
+                .offset(y = 1.5.dp)
+                .blur(2.5.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+        )
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
 fun ViewerButton(
     icon: ImageVector,
     label: String,
@@ -114,22 +142,11 @@ fun ViewerButton(
         onClick = onClick,
         modifier = modifier.padding(horizontal = 2.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.50f),
-            contentColor = iconTint,
-            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
-            modifier = Modifier.size(38.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
+        ShadowedViewerIcon(
+            icon = icon,
+            contentDescription = label,
+            tint = iconTint
+        )
     }
 }
 
@@ -142,6 +159,11 @@ fun ViewerAction(
     modifier: Modifier = Modifier
 ) {
     val actionColor = tint ?: Color.White
+    val labelShadow = Shadow(
+        color = Color.Black.copy(alpha = 0.72f),
+        offset = Offset(0f, 1.5f),
+        blurRadius = 5f
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
@@ -154,13 +176,17 @@ fun ViewerAction(
             contentAlignment = Alignment.Center,
             modifier = Modifier.size(36.dp)
         ) {
-            Icon(icon, label, tint = actionColor)
+            ShadowedViewerIcon(
+                icon = icon,
+                contentDescription = label,
+                tint = actionColor
+            )
         }
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             color = actionColor,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(shadow = labelShadow),
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

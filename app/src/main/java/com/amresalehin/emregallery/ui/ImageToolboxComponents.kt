@@ -856,7 +856,7 @@ internal fun ToolboxMediaPickerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (searchQuery.isBlank()) "No images found in gallery" else "No images match "$searchQuery"",
+                        text = if (searchQuery.isBlank()) "No images found in gallery" else "No images match \"$searchQuery\"",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -15,7 +15,6 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import android.os.Handler
@@ -38,14 +37,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.FullscreenExit
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material3.*
@@ -54,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
@@ -2212,9 +2211,8 @@ fun VideoPlayerControlsBar(
             )
             .padding(horizontal = 14.dp, vertical = 4.dp),
         shape = RoundedCornerShape(26.dp),
-        color = Color.Black.copy(alpha = 0.56f),
+        color = Color.Transparent,
         contentColor = controlContentColor,
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.15f)),
         tonalElevation = 0.dp
     ) {
         Row(
@@ -2229,8 +2227,8 @@ fun VideoPlayerControlsBar(
                     onClick = { onUserInteraction?.invoke(); videoState.togglePlayPause() },
                     modifier = Modifier.size(42.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                    ShadowedViewerIcon(
+                        icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (isPlaying) "Pause media" else "Play media",
                         tint = controlContentColor,
                         modifier = Modifier.size(24.dp)
@@ -2253,8 +2251,8 @@ fun VideoPlayerControlsBar(
                         onClick = { onUserInteraction?.invoke(); videoState.toggleMute() },
                         modifier = Modifier.size(40.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                        ShadowedViewerIcon(
+                            icon = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                             contentDescription = if (isMuted) "Unmute media" else "Mute media",
                             tint = controlContentColor,
                             modifier = Modifier.size(20.dp)
@@ -2266,8 +2264,8 @@ fun VideoPlayerControlsBar(
                             onClick = onEnterPictureInPicture,
                             modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PictureInPictureAlt,
+                            ShadowedViewerIcon(
+                                icon = Icons.Default.PictureInPictureAlt,
                                 contentDescription = "Enter picture-in-picture",
                                 tint = controlContentColor,
                                 modifier = Modifier.size(20.dp)
@@ -2286,8 +2284,8 @@ fun VideoPlayerControlsBar(
                         },
                         modifier = Modifier.size(40.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                        ShadowedViewerIcon(
+                            icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                             contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
                             tint = controlContentColor,
                             modifier = Modifier.size(20.dp)
@@ -2303,8 +2301,8 @@ fun VideoPlayerControlsBar(
                     onClick = { onUserInteraction?.invoke(); menuExpanded = true },
                     modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
+                    ShadowedViewerIcon(
+                        icon = Icons.Default.MoreVert,
                         contentDescription = "Playback options",
                         tint = controlContentColor
                     )
@@ -2446,11 +2444,17 @@ private fun VideoPlaybackSeekSection(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        val timeShadow = Shadow(
+            color = Color.Black.copy(alpha = 0.72f),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 5f
+        )
         Text(
             text = formatTime(position),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFeatureSettings = "tnum",
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                shadow = timeShadow
             ),
             color = controlContentColor,
             maxLines = 1
@@ -2485,9 +2489,10 @@ private fun VideoPlaybackSeekSection(
             text = formatTime(videoState.durationMs),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFeatureSettings = "tnum",
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                shadow = timeShadow
             ),
-            color = controlContentColor.copy(alpha = 0.82f),
+            color = controlContentColor.copy(alpha = 0.88f),
             maxLines = 1
         )
     }

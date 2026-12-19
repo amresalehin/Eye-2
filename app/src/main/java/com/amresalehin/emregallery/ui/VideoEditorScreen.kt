@@ -287,7 +287,7 @@ private fun VideoPickerHub(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "No videos match "$searchQuery"",
+                    text = "No videos match \"$searchQuery\"",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
