@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,6 +79,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -200,7 +202,26 @@ private fun VideoPickerHub(
     BackHandler(onBack = onBack)
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedUris by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredVideos = remember(galleryVideos, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            galleryVideos
+        } else {
+            galleryVideos.filter { item ->
+                item.name.contains(q, ignoreCase = true) ||
+                    item.relativePath.contains(q, ignoreCase = true)
+            }
+        }
+    }
+    val gridState = rememberLazyGridState()
+    val showBackToTop by remember(gridState) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 6 || gridState.firstVisibleItemScrollOffset > 1200
+        }
+    }
 
     val systemPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12)
@@ -256,24 +277,43 @@ private fun VideoPickerHub(
                     }
                 }
             }
+        } else if (filteredVideos.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(top = 132.dp, start = 24.dp, end = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "No videos match "$searchQuery"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                flingBehavior = rememberGalleryFlingBehavior(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 76.dp,
-                    bottom = 24.dp,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
-                items(galleryVideos, key = { it.id }) { item ->
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(3),
+                flingBehavior = rememberGalleryFlingBehavior(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 130.dp,
+                    bottom = 24.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(filteredVideos, key = { it.id }) { item ->
                     val index = selectedUris.indexOf(item.uri)
                     val isSelected = index >= 0
                     Box(
@@ -364,15 +404,26 @@ private fun VideoPickerHub(
                     }
                 }
             }
+            HomeFastGridScrollbar(
+                gridState = gridState,
+                thumbColor = colors.primary,
+            )
+            CollectionBackToTopButton(
+                visible = showBackToTop,
+                onClick = { scope.launch { gridState.animateScrollToItem(0) } },
+                bottomPadding = 20.dp,
+            )
+            }
         }
 
-        // Floating Pill Top Bar (exact Image Toolbox style)
-        Box(
+        // Floating Pill Top Bar + Search Bar (matching Emre Gallery screen implementations)
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Surface(
                 shape = CircleShape,
@@ -441,6 +492,13 @@ private fun VideoPickerHub(
                         )
                     }
                 }
+            }
+            if (galleryVideos.isNotEmpty()) {
+                PeopleSheetSearchField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = "Search videos or folders...",
+                )
             }
         }
     }

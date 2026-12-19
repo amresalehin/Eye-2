@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,9 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -777,7 +781,26 @@ internal fun ToolboxMediaPickerSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedUris by remember(initialSelectedUris) { mutableStateOf(initialSelectedUris) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredImages = remember(allImages, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            allImages
+        } else {
+            allImages.filter { item ->
+                item.name.contains(q, ignoreCase = true) ||
+                    item.relativePath.contains(q, ignoreCase = true)
+            }
+        }
+    }
+    val gridState = rememberLazyGridState()
+    val showBackToTop by remember(gridState) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 8 || gridState.firstVisibleItemScrollOffset > 1200
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -786,7 +809,7 @@ internal fun ToolboxMediaPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .heightIn(max = 600.dp)
                 .padding(horizontal = 16.dp)
         ) {
             Row(
@@ -818,8 +841,14 @@ internal fun ToolboxMediaPickerSheet(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            if (allImages.isEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            PeopleSheetSearchField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "Search images or folders..."
+            )
+            Spacer(Modifier.height(10.dp))
+            if (filteredImages.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -827,13 +856,19 @@ internal fun ToolboxMediaPickerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No images found in gallery",
+                        text = if (searchQuery.isBlank()) "No images found in gallery" else "No images match "$searchQuery"",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                ) {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(4),
                     flingBehavior = rememberGalleryFlingBehavior(),
                     contentPadding = PaddingValues(bottom = 28.dp),
@@ -841,7 +876,7 @@ internal fun ToolboxMediaPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(allImages, key = { it.uri }) { item ->
+                    items(filteredImages, key = { it.uri }) { item ->
                         val isSelected = item.uri in selectedUris
                         Box(
                             modifier = Modifier
@@ -893,6 +928,16 @@ internal fun ToolboxMediaPickerSheet(
                             }
                         }
                     }
+                }
+                HomeFastGridScrollbar(
+                    gridState = gridState,
+                    thumbColor = MaterialTheme.colorScheme.primary
+                )
+                CollectionBackToTopButton(
+                    visible = showBackToTop,
+                    onClick = { scope.launch { gridState.animateScrollToItem(0) } },
+                    bottomPadding = 16.dp
+                )
                 }
             }
         }
