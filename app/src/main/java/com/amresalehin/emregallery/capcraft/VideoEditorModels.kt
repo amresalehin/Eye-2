@@ -73,7 +73,28 @@ data class VideoEditSpec(
     val hue: Float = 0f,
     val resolution: VideoExportResolution = VideoExportResolution.ORIGINAL,
     val codec: VideoExportCodec = VideoExportCodec.H264,
-)
+) {
+    fun hasEdits(durationMs: Long): Boolean {
+        val trimmed = durationMs > 0L && (startMs > 50L || (endMs > 0L && endMs < durationMs - 50L))
+        return trimmed ||
+            (cutStartMs != null && cutEndMs != null) ||
+            rotationDegrees % 360 != 0 ||
+            flipHorizontal ||
+            flipVertical ||
+            cropPreset != VideoCropPreset.ORIGINAL ||
+            kotlin.math.abs(speed - 1f) > 0.01f ||
+            muteAudio ||
+            backgroundAudioUri != null ||
+            overlayText.isNotBlank() ||
+            filterPreset != VideoFilterPreset.ORIGINAL ||
+            kotlin.math.abs(brightness) > 0.01f ||
+            kotlin.math.abs(contrast) > 0.01f ||
+            kotlin.math.abs(saturation) > 0.01f ||
+            kotlin.math.abs(hue) > 0.5f ||
+            resolution != VideoExportResolution.ORIGINAL ||
+            codec != VideoExportCodec.H264
+    }
+}
 
 /** Probed source video metadata from MediaMetadataRetriever. */
 data class VideoMetadataInfo(

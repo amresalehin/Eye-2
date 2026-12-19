@@ -220,6 +220,54 @@ object VideoEditorEngine {
         return bitmap
     }
 
+    /** Builds only the live OpenGL color & filter effects for real-time ExoPlayer canvas preview. */
+    @OptIn(UnstableApi::class)
+    fun buildPreviewColorEffects(spec: VideoEditSpec): List<Effect> {
+        val effects = mutableListOf<Effect>()
+        when (spec.filterPreset) {
+            VideoFilterPreset.ORIGINAL -> Unit
+            VideoFilterPreset.MONO -> effects.add(RgbFilter.createGrayscaleFilter())
+            VideoFilterPreset.NOIR -> {
+                effects.add(RgbFilter.createGrayscaleFilter())
+                effects.add(Contrast(0.28f))
+            }
+            VideoFilterPreset.WARM -> effects.add(
+                RgbAdjustment.Builder()
+                    .setRedScale(1.12f)
+                    .setGreenScale(1.03f)
+                    .setBlueScale(0.88f)
+                    .build()
+            )
+            VideoFilterPreset.COOL -> effects.add(
+                RgbAdjustment.Builder()
+                    .setRedScale(0.90f)
+                    .setGreenScale(1.00f)
+                    .setBlueScale(1.14f)
+                    .build()
+            )
+            VideoFilterPreset.VIVID -> {
+                effects.add(HslAdjustment.Builder().adjustSaturation(32f).build())
+                effects.add(Contrast(0.12f))
+            }
+            VideoFilterPreset.INVERT -> effects.add(RgbFilter.createInvertedFilter())
+        }
+        if (abs(spec.brightness) > 0.01f) {
+            effects.add(Brightness(spec.brightness.coerceIn(-0.8f, 0.8f)))
+        }
+        if (abs(spec.contrast) > 0.01f) {
+            effects.add(Contrast(spec.contrast.coerceIn(-0.8f, 0.8f)))
+        }
+        if (abs(spec.saturation) > 0.01f || abs(spec.hue) > 0.5f) {
+            effects.add(
+                HslAdjustment.Builder()
+                    .adjustHue(spec.hue.coerceIn(-180f, 180f))
+                    .adjustSaturation((spec.saturation * 100f).coerceIn(-100f, 100f))
+                    .build()
+            )
+        }
+        return effects
+    }
+
     @OptIn(UnstableApi::class)
     fun buildVideoEffects(spec: VideoEditSpec, metadata: VideoMetadataInfo): List<Effect> {
         val effects = mutableListOf<Effect>()
@@ -545,6 +593,31 @@ object VideoEditorEngine {
      * Captures the current video frame and isolates the subject with transparent background
      * using Emre Gallery's bundled ONNX Runtime (onnxruntime-android:1.24.2), saved as PNG.
      */
+    /** Decodes the frame at [positionMs] and runs ONNX subject cutout for live canvas preview. */
+    suspend fun generateAiCutoutBitmap(
+        context: Context,
+        uri: Uri,
+        positionMs: Long,
+        onStatus: (String) -> Unit = {},
+    ): Bitmap {
+        val rawFrame = withContext(Dispatchers.IO) { decodeFrameBitmap(context, uri, positionMs) }
+        return try {
+            VideoOnnxCutoutEngine.removeBackground(context, rawFrame, onStatus)
+        } finally {
+            rawFrame.recycle()
+        }
+    }
+
+    /** Saves a previewed transparent AI cutout bitmap as PNG into Pictures/EmreGallery. */
+    suspend fun saveCutoutBitmap(
+        context: Context,
+        cutout: Bitmap,
+    ): VideoSaveResult = withContext(Dispatchers.IO) {
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val displayName = "EmreCutout_$timestamp.png"
+        saveBitmapToGallery(context, cutout, displayName, isPng = true)
+    }
+
     suspend fun captureAiCutoutFrame(
         context: Context,
         uri: Uri,
