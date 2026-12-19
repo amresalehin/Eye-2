@@ -94,6 +94,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -978,13 +979,19 @@ private fun VideoEditorStudio(
                         )
                     }
 
-                    // Clean theme-aware transport scrubber + live Trim/Cut timeline indicator
+                    // Transparent floating transport scrubber + live Trim/Cut timeline indicator (matching ViewerVideoPlayer)
                     if (cutoutPreviewBitmap == null) {
                         val totalMs = (exoPlayer.duration.takeIf { it > 0L } ?: metadata.durationMs).coerceAtLeast(1L)
+                        val timeShadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.72f),
+                            offset = Offset(0f, 1.5f),
+                            blurRadius = 5f,
+                        )
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = colors.surface.copy(alpha = 0.84f),
-                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
+                            color = Color.Transparent,
+                            contentColor = Color.White,
+                            tonalElevation = 0.dp,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
@@ -1025,19 +1032,23 @@ private fun VideoEditorStudio(
                                                 exoPlayer.play()
                                             }
                                         },
-                                        modifier = Modifier.size(32.dp),
+                                        modifier = Modifier.size(34.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Default.PlayArrow,
+                                        ShadowedViewerIcon(
+                                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Default.PlayArrow,
                                             contentDescription = if (isPlaying) "Pause" else "Play",
-                                            tint = colors.onSurface,
-                                            modifier = Modifier.size(20.dp),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp),
                                         )
                                     }
                                     Text(
                                         text = VideoEditorEngine.formatDuration(currentPositionMs),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurface,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = FontWeight.SemiBold,
+                                            shadow = timeShadow,
+                                        ),
+                                        color = Color.White,
                                     )
                                     Slider(
                                         value = (currentPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f),
@@ -1048,16 +1059,20 @@ private fun VideoEditorStudio(
                                             currentPositionMs = target
                                         },
                                         colors = SliderDefaults.colors(
-                                            thumbColor = colors.onSurface,
-                                            activeTrackColor = colors.onSurface,
-                                            inactiveTrackColor = colors.outlineVariant.copy(alpha = 0.45f),
+                                            thumbColor = Color.White,
+                                            activeTrackColor = Color.White,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.38f),
                                         ),
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         text = VideoEditorEngine.formatDuration(totalMs),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = FontWeight.SemiBold,
+                                            shadow = timeShadow,
+                                        ),
+                                        color = Color.White.copy(alpha = 0.88f),
                                     )
                                 }
                             }
