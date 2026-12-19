@@ -36,7 +36,6 @@ import androidx.media3.effect.RgbAdjustment
 import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
-import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -160,29 +159,64 @@ object VideoEditorEngine {
         }
     }
 
-    /** Renders a crisp monochrome text/watermark pill bitmap for Media3 BitmapOverlay. */
-    private fun renderTextOverlayBitmap(text: String, darkPill: Boolean): Bitmap {
+    /**
+     * Renders a crisp monochrome text/watermark pill positioned at Top/Center/Bottom onto a
+     * transparent full-frame ARGB_8888 canvas for 1-arg Media3 BitmapOverlay.createStaticBitmapOverlay.
+     */
+    private fun renderTextOverlayBitmap(
+        text: String,
+        darkPill: Boolean,
+        position: VideoOverlayPosition,
+        frameWidth: Int,
+        frameHeight: Int,
+    ): Bitmap {
+        val safeW = if (frameWidth > 0 && frameHeight > 0) {
+            val scale = (1080f / maxOf(frameWidth, frameHeight)).coerceAtMost(1f)
+            (frameWidth * scale).toInt().coerceIn(480, 1080)
+        } else {
+            1080
+        }
+        val safeH = if (frameWidth > 0 && frameHeight > 0) {
+            val scale = (1080f / maxOf(frameWidth, frameHeight)).coerceAtMost(1f)
+            (frameHeight * scale).toInt().coerceIn(480, 1080)
+        } else {
+            1080
+        }
+        val baseSize = (minOf(safeW, safeH) * 0.052f).coerceIn(28f, 56f)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (darkPill) Color.WHITE else Color.rgb(20, 20, 20)
-            textSize = 54f
+            textSize = baseSize
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.LEFT
+            textAlign = Paint.Align.CENTER
         }
-        val padH = 36f
-        val padV = 22f
-        val textWidth = paint.measureText(text).coerceAtLeast(40f)
+        val maxTextW = safeW * 0.84f
+        val measured = paint.measureText(text).coerceAtLeast(40f)
+        if (measured > maxTextW) {
+            paint.textSize = (paint.textSize * (maxTextW / measured)).coerceAtLeast(20f)
+        }
+        val finalTextW = paint.measureText(text).coerceAtLeast(40f)
         val fm = paint.fontMetrics
-        val textHeight = fm.descent - fm.ascent
-        val width = (textWidth + padH * 2f).toInt().coerceIn(80, 1400)
-        val height = (textHeight + padV * 2f).toInt().coerceIn(56, 300)
+        val textH = fm.descent - fm.ascent
+        val padH = paint.textSize * 0.65f
+        val padV = paint.textSize * 0.38f
+        val pillW = (finalTextW + padH * 2f).coerceAtMost(safeW * 0.92f)
+        val pillH = textH + padV * 2f
 
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val centerY = when (position) {
+            VideoOverlayPosition.TOP -> (safeH * 0.12f).coerceAtLeast(pillH / 2f + 16f)
+            VideoOverlayPosition.CENTER -> safeH * 0.5f
+            VideoOverlayPosition.BOTTOM -> (safeH * 0.88f).coerceAtMost(safeH - pillH / 2f - 16f)
+        }
+        val left = (safeW - pillW) / 2f
+        val top = centerY - pillH / 2f
+
+        val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (darkPill) Color.argb(190, 18, 18, 18) else Color.argb(215, 245, 245, 245)
+            color = if (darkPill) Color.argb(195, 18, 18, 18) else Color.argb(220, 245, 245, 245)
         }
-        canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 24f, 24f, bgPaint)
-        canvas.drawText(text, padH, padV - fm.ascent, paint)
+        canvas.drawRoundRect(RectF(left, top, left + pillW, top + pillH), pillH * 0.36f, pillH * 0.36f, bgPaint)
+        canvas.drawText(text, safeW / 2f, top + padV - fm.ascent, paint)
         return bitmap
     }
 
@@ -265,12 +299,16 @@ object VideoEditorEngine {
         // 6. Baked Text / Watermark Overlay
         val trimmedOverlay = spec.overlayText.trim()
         if (trimmedOverlay.isNotEmpty()) {
-            val bitmap = renderTextOverlayBitmap(trimmedOverlay, spec.overlayDarkPill)
-            val settings = StaticOverlaySettings.Builder()
-                .setBackgroundFrameAnchor(0f, spec.overlayPosition.ndcY)
-                .setOverlayFrameAnchor(0f, 0f)
-                .build()
-            effects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(bitmap, settings))))
+            val effW = if (normRot % 180 == 90) metadata.displayHeight else metadata.displayWidth
+            val effH = if (normRot % 180 == 90) metadata.displayWidth else metadata.displayHeight
+            val bitmap = renderTextOverlayBitmap(
+                text = trimmedOverlay,
+                darkPill = spec.overlayDarkPill,
+                position = spec.overlayPosition,
+                frameWidth = effW,
+                frameHeight = effH,
+            )
+            effects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(bitmap))))
         }
 
         // 7. Target Export Resolution
