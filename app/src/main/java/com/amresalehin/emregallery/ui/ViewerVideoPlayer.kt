@@ -5,6 +5,7 @@ package com.amresalehin.emregallery.ui
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.view.LayoutInflater
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
@@ -78,6 +79,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.amresalehin.emregallery.R
 import com.amresalehin.emregallery.data.OkHttpDownloader
 import com.amresalehin.emregallery.shouldPausePlaybackForLifecycle
 import org.videolan.libvlc.Media as VlcMedia
@@ -2059,7 +2061,11 @@ fun VideoPlayerSurface(
             key(media3Player) {
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
+                        (LayoutInflater.from(ctx).inflate(
+                            R.layout.viewer_media3_texture_player_view,
+                            null,
+                            false
+                        ) as PlayerView).apply {
                             player = media3Player
                             if (!videoState.isPlaying && videoState.isFirstFrameRendered) {
                                 videoState.nudgePausedSurfaceFrame()

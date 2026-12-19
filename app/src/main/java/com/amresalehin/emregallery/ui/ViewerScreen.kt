@@ -1635,9 +1635,9 @@ private fun ZoomableMediaItem(
         }
     }
 
-    // Reset zoom when navigating away from this page
-    LaunchedEffect(isCurrentPage) {
-        if (!isCurrentPage) {
+    // Reset zoom when navigating away from this page or switching to audio-only mode
+    LaunchedEffect(isCurrentPage, videoState?.isAudioOnly) {
+        if (!isCurrentPage || videoState?.isAudioOnly == true) {
             scale = 1f
             offsetX = 0f
             offsetY = 0f
@@ -1723,7 +1723,8 @@ private fun ZoomableMediaItem(
                                 val height = latestContainerHeight.value
                                 val activeTouchSlop = latestTouchSlop.value
 
-                                if (pointerCount >= 2 && !isVideo) {
+                                val canZoom = !isAudio && !(isVideo && latestVideoState.value?.isAudioOnly == true)
+                                if (pointerCount >= 2 && canZoom) {
                                     isPinching = true
                                     longPressJob.cancel()
 
@@ -1769,7 +1770,7 @@ private fun ZoomableMediaItem(
                                         if (latestIsStoryMode.value) latestOnStoryHoldingChanged.value(false)
                                     }
 
-                                    if (scale > 1.02f && !isVideo) {
+                                    if (scale > 1.02f && canZoom) {
                                         // Zero-Tolerance Zoom Lock:
                                         // If underlying media is zoomed in beyond 1.0x scale, disable all sheet gestures.
                                         // All drag touches must strictly belong to media panning.

@@ -645,7 +645,9 @@ private fun VideoEditorStudio(
                 statusMessage = msg
                 onShowMessage(msg)
                 onSaved(saved, returnToViewerOnSave)
-                onExportFinished()
+                if (!returnToViewerOnSave) {
+                    onExportFinished()
+                }
             }.onFailure { err ->
                 isProcessing = false
                 statusMessage = err.message ?: "Export failed"
