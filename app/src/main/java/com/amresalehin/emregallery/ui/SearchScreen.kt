@@ -240,14 +240,19 @@ fun SearchScreen(
     val randomSortSeed by RandomSortOrder.seed.collectAsState()
     val effectiveRandomSeed = if (RandomSortOrder.isRandom(sortOrder)) randomSortSeed else 0L
 
-    // A request key changes immediately when any search input changes, so stale empty
-    // results are never rendered during the frame before the new search coroutine starts.
+    // Separate user-driven input changes from background library/index refreshes.
+    // Only a new user query/filter/sort gates the UI while Phase 1 runs; background
+    // indexing updates refresh results silently in place without blanking the grid.
     val shouldComputeSearchResults = stage == SearchStage.RESULTS || !filterState.isDefault
-    val searchRequestKey = remember(
+    val userSearchInputKey = remember(
         query,
         filterState,
         sortOrder,
         effectiveRandomSeed,
+        faceEngineId
+    ) { Any() }
+    val searchRefreshKey = remember(
+        userSearchInputKey,
         allMedia,
         customAlbums,
         customTagsMap,
@@ -259,14 +264,13 @@ fun SearchScreen(
         noteDataVersion,
         colorDataVersion,
         customPlaces,
-        faceEngineId,
         faceStoreUpdateTick
     ) { Any() }
-    var completedSearchRequestKey by remember { mutableStateOf<Any?>(null) }
+    var completedUserSearchKey by remember { mutableStateOf<Any?>(null) }
     val isSearchRunning = shouldComputeSearchResults &&
-        completedSearchRequestKey !== searchRequestKey
+        completedUserSearchKey !== userSearchInputKey
     LaunchedEffect(Unit) {
-        AiStoreEvents.updates.collect { aiUpdateTick++ }
+        AiStoreEvents.updates.debounce(400L).collectLatest { aiUpdateTick++ }
     }
     LaunchedEffect(Unit) {
         com.amresalehin.emregallery.backup.BackupRestoreEvents.restoreCompleted.collect {
@@ -406,31 +410,38 @@ fun SearchScreen(
         }
     }
 
-    // Compute Search Results for State C or whenever query/filters/sort change.
-    // The request key drives the UI loading state synchronously, before this effect runs.
-    LaunchedEffect(searchRequestKey, stage, faceEngineId, faceStoreUpdateTick) {
+    // Compute Search Results for State C or whenever query/filters/sort/index data change.
+    // Background index ticks refresh in place without blanking the results grid.
+    LaunchedEffect(searchRefreshKey, stage) {
         if (shouldComputeSearchResults) {
-            // Phase 1: Instant indexed/lexical results matching live-suggestion speed.
-            val fastResults = searchEngine.searchMedia(
-                query = query,
-                media = allMedia,
-                filter = filterState,
-                sortMode = null,
-                customAlbums = customAlbums,
-                customTagsMap = customTagsMap,
-                customPeopleMap = customPeopleMap,
-                favourites = favourites,
-                sortOrder = sortOrder,
-                mediaByUri = allMediaByUri,
-                faceEngineId = faceEngineId,
-                useAiQueryTranslation = false,
-                includeHeavyEnrichment = false
-            )
-            currentCoroutineContext().ensureActive()
-            searchResultsData = fastResults
-            completedSearchRequestKey = searchRequestKey
+            val isNewUserInput = completedUserSearchKey !== userSearchInputKey
+            if (isNewUserInput || query.isBlank()) {
+                // Phase 1: Instant indexed/lexical results matching live-suggestion speed.
+                val fastResults = searchEngine.searchMedia(
+                    query = query,
+                    media = allMedia,
+                    filter = filterState,
+                    sortMode = null,
+                    customAlbums = customAlbums,
+                    customTagsMap = customTagsMap,
+                    customPeopleMap = customPeopleMap,
+                    favourites = favourites,
+                    sortOrder = sortOrder,
+                    mediaByUri = allMediaByUri,
+                    faceEngineId = faceEngineId,
+                    useAiQueryTranslation = false,
+                    includeHeavyEnrichment = false
+                )
+                currentCoroutineContext().ensureActive()
+                if (isNewUserInput || hasSearchResultsChanged(searchResultsData, fastResults)) {
+                    searchResultsData = fastResults
+                }
+                completedUserSearchKey = userSearchInputKey
+            }
 
             // Phase 2: Background fuzzy, semantic/knowledge vector, and optional AI Q&A enrichment.
+            // On background index ticks for an already-displayed query, run Phase 2 directly so
+            // existing enriched hits don't briefly disappear during Phase 1 and pop back in Phase 2.
             if (query.isNotBlank()) {
                 val enrichedResults = searchEngine.searchMedia(
                     query = query,
@@ -448,7 +459,10 @@ fun SearchScreen(
                     includeHeavyEnrichment = true
                 )
                 currentCoroutineContext().ensureActive()
-                searchResultsData = enrichedResults
+                if (hasSearchResultsChanged(searchResultsData, enrichedResults)) {
+                    searchResultsData = enrichedResults
+                }
+                completedUserSearchKey = userSearchInputKey
             }
         }
     }
@@ -1620,8 +1634,8 @@ private fun SubmittedResultsContent(
 
     // Share the same lazy-list state and fast scrollbar behaviour as Home.
     val resultsScope = rememberCoroutineScope()
-    var selectedResultUris by remember(results) { mutableStateOf<Set<String>>(emptySet()) }
-    val slideSelectionController = remember(results) { HomeSlideSelectionController() }
+    var selectedResultUris by remember(query, hasActiveFilters) { mutableStateOf<Set<String>>(emptySet()) }
+    val slideSelectionController = remember(query, hasActiveFilters) { HomeSlideSelectionController() }
     val selectionMode = selectedResultUris.isNotEmpty()
     val showResultsBackToTop by remember(resultsListState) {
         derivedStateOf {
@@ -1658,15 +1672,9 @@ private fun SubmittedResultsContent(
         preparedGrid = nextGrid
     }
 
-    val currentGrid = preparedGrid
-    if (currentGrid == null ||
-        currentGrid.sourceItems !== results ||
-        currentGrid.columnCount != homeGridColumns ||
-        currentGrid.isTrueMosaic != isTrueMosaic ||
-        currentGrid.groupBy != effectiveGroupBy ||
-        currentGrid.folderSortOrder != folderSortOrder ||
-        currentGrid.listMode != listView
-    ) return
+    // Keep showing the previously prepared grid in place while incremental search additions
+    // regroup off the UI thread so the LazyColumn is never torn down or flashed blank.
+    val currentGrid = preparedGrid ?: return
     val groupedRows = currentGrid.groupedRows
     // Read snapshot-map entries during composition so collapsing/expanding a group
     // immediately rebuilds the following scrollbar anchors at their current item indices.
@@ -2264,4 +2272,21 @@ internal fun CustomDateRangeDialog(
             }
         }
     )
+}
+
+private fun hasSearchResultsChanged(old: SearchResultData, new: SearchResultData): Boolean {
+    if (old.query != new.query ||
+        old.totalPhotosCount != new.totalPhotosCount ||
+        old.totalVideosCount != new.totalVideosCount ||
+        old.parsedSummary != new.parsedSummary ||
+        old.aiKnowledgeAnswer != new.aiKnowledgeAnswer ||
+        old.dynamicChips != new.dynamicChips ||
+        old.items.size != new.items.size
+    ) {
+        return true
+    }
+    for (i in old.items.indices) {
+        if (old.items[i].uri != new.items[i].uri) return true
+    }
+    return false
 }
