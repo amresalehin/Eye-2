@@ -249,8 +249,7 @@ object MlKitOcr {
 
         return fullPass.map { res ->
             val mergedBoxes = OcrOrientationHelper.deduplicateTileBoxes(boxesByLang[res.languageCode].orEmpty())
-            val mergedText = mergedBoxes.joinToString("
-") { it.text }.trim()
+            val mergedText = mergedBoxes.joinToString("\n") { it.text }.trim()
             if (mergedBoxes.isEmpty()) {
                 res
             } else {
