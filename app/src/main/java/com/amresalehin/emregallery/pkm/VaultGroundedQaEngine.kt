@@ -2,6 +2,7 @@ package com.amresalehin.emregallery.pkm
 
 import android.app.ActivityManager
 import android.content.Context
+import com.amresalehin.emregallery.ai.AiChatMessage
 import com.amresalehin.emregallery.ai.CustomAiClient
 import com.amresalehin.emregallery.data.preferences.AiPreferencesManager
 import com.amresalehin.emregallery.ocr.vlm.AiOcrEnricher
@@ -12,6 +13,19 @@ import com.amresalehin.emregallery.semantic.MediaKnowledgeEmbedder
 import com.amresalehin.emregallery.semantic.MediaKnowledgeStore
 import com.amresalehin.emregallery.semantic.SemanticIndexingSettings
 import java.io.File
+
+enum class AskLlmEngineMode(val label: String) {
+    AUTO("Auto"),
+    CLOUD("Cloud"),
+    LOCAL("Local")
+}
+
+data class AskLlmEngineSummary(
+    val cloudModelLabel: String?,
+    val localModelLabel: String?,
+    val activeLabel: String,
+    val hasAnyLlm: Boolean
+)
 
 data class VaultQaCitation(
     val index: Int,
@@ -55,6 +69,279 @@ object VaultGroundedQaEngine {
     private const val ACTION_HINT_SUFFIX =
         "When helpful, you may end with an optional action tag on its own line: " +
             "[ACTION:SAVE_NOTE|Short Title], [ACTION:DAILY_NOTE], or [ACTION:TAG_FILES|tag1,tag2]."
+
+
+    /**
+     * Inspects configured remote (OpenAI/Gemini/Anthropic/Ollama) and installed on-device GGUF
+     * models to report what is ready for live chat.
+     */
+    fun resolveActiveEngineSummary(
+        context: Context,
+        mode: AskLlmEngineMode = AskLlmEngineMode.AUTO
+    ): AskLlmEngineSummary {
+        val appCtx = context.applicationContext
+        val remoteConfig = runCatching { AiPreferencesManager(appCtx).currentConfig() }.getOrNull()
+        val cloudReady = remoteConfig != null &&
+            remoteConfig.enabled &&
+            remoteConfig.isConfigured &&
+            !LocalVlmVisionAnalyzer.isOnDeviceEndpoint(remoteConfig.baseUrl)
+        val cloudLabel = if (cloudReady) {
+            remoteConfig!!.modelId.trim().ifBlank { "Cloud LLM" }
+        } else {
+            null
+        }
+
+        val installedLocal = runCatching {
+            if (!LlamaCppBridge.isAvailable()) return@runCatching null
+            val model = AiOcrEnricher.installedModels(appCtx).firstOrNull() ?: return@runCatching null
+            val gguf = DeepReadModelManager.ggufFile(appCtx, model)
+            if (DeepReadModelManager.isValidGgufFile(gguf)) model.shortName else null
+        }.getOrNull()
+
+        val activeLabel = when (mode) {
+            AskLlmEngineMode.CLOUD -> cloudLabel ?: "Cloud not configured"
+            AskLlmEngineMode.LOCAL -> installedLocal ?: "No local GGUF model"
+            AskLlmEngineMode.AUTO -> cloudLabel ?: installedLocal ?: "No LLM configured"
+        }
+
+        return AskLlmEngineSummary(
+            cloudModelLabel = cloudLabel,
+            localModelLabel = installedLocal,
+            activeLabel = activeLabel,
+            hasAnyLlm = cloudLabel != null || installedLocal != null
+        )
+    }
+
+    /**
+     * True multi-turn streaming LLM chat engine.
+     *
+     * Unlike the strict Q&A helper, this works for open-ended conversation, coding, writing,
+     * and reasoning even when zero Vault documents match, while optionally retrieving and
+     * citing passages from the user's Vault/indexed documents when [useVaultContext] is enabled.
+     */
+    suspend fun streamChat(
+        context: Context,
+        userMessage: String,
+        conversationHistory: List<Pair<String, String>> = emptyList(),
+        workspace: VaultWorkspace? = null,
+        useVaultContext: Boolean = true,
+        engineMode: AskLlmEngineMode = AskLlmEngineMode.AUTO,
+        onStatus: suspend (String) -> Unit = {},
+        onDelta: suspend (String) -> Unit = {}
+    ): VaultQaAnswer {
+        val cleanQuery = userMessage.trim()
+        val appCtx = context.applicationContext
+        if (cleanQuery.isEmpty()) {
+            return VaultQaAnswer(
+                answerText = "",
+                citations = emptyList(),
+                engineLabel = "Ask Emre",
+                isExtractiveFallback = true
+            )
+        }
+
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        var citations = emptyList<VaultQaCitation>()
+        var contextBlock = ""
+
+        if (useVaultContext) {
+            onStatus("Searching Vault context…")
+            val pinnedUris = if (workspace != null) {
+                VaultWorkspaceStore.resolveWorkspacePinnedUris(appCtx, workspace)
+            } else {
+                emptySet()
+            }
+            val vaultHits = runCatching {
+                UnifiedKnowledgeIndexer.searchVaultAndIndexedDocs(
+                    context = appCtx,
+                    query = cleanQuery,
+                    limit = 16
+                )
+            }.getOrDefault(emptyList())
+
+            val scopedHits = if (workspace != null && !workspace.isDefault &&
+                (workspace.pinnedFolders.isNotEmpty() || workspace.pinnedFiles.isNotEmpty())
+            ) {
+                val folders = workspace.pinnedFolders
+                val files = workspace.pinnedFiles.toSet()
+                vaultHits.filter { hit ->
+                    val path = KnowledgeUri.extractLocalPath(hit.uri) ?: return@filter false
+                    path in files || folders.any { root -> UnifiedKnowledgeIndexer.isPathInsideRoot(path, root) }
+                }.ifEmpty { vaultHits }
+            } else {
+                vaultHits
+            }
+
+            if (scopedHits.isNotEmpty() || pinnedUris.isNotEmpty()) {
+                val rankedChunks = buildPassageChunks(
+                    appCtx = appCtx,
+                    query = cleanQuery,
+                    vaultHits = scopedHits,
+                    pinnedUris = pinnedUris,
+                    maxChunks = tuning.qaMaxSourceChunks.coerceIn(3, 8)
+                )
+                if (rankedChunks.isNotEmpty()) {
+                    val totalRamBytes = runCatching {
+                        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        val memInfo = ActivityManager.MemoryInfo()
+                        am?.getMemoryInfo(memInfo)
+                        memInfo.totalMem
+                    }.getOrDefault(0L)
+                    val window = if (tuning.qaContextWindowTokens > 0) {
+                        tuning.qaContextWindowTokens
+                    } else {
+                        ContextCompactor.recommendContextWindowTokens(totalRamBytes)
+                    }
+                    val compacted = ContextCompactor.buildGroundedPrompt(
+                        userQuery = cleanQuery,
+                        rankedChunks = rankedChunks,
+                        contextWindowTokens = window,
+                        requestedMaxPredictTokens = tuning.qaMaxResponseTokens,
+                        conversationHistory = emptyList()
+                    )
+                    citations = compacted.includedCitations.mapIndexed { idx, chunk ->
+                        VaultQaCitation(
+                            index = idx + 1,
+                            title = chunk.title,
+                            uri = chunk.sourceUri,
+                            localPath = KnowledgeUri.extractLocalPath(chunk.sourceUri),
+                            chunkIndex = chunk.chunkIndex,
+                            sectionLabel = chunk.sectionLabel
+                        )
+                    }
+                    contextBlock = buildString {
+                        appendLine("Retrieved notes & documents from the user's Vault (cite with [1], [2], etc. ONLY when relevant to the user's message):")
+                        compacted.includedCitations.forEachIndexed { idx, chunk ->
+                            val sec = chunk.sectionLabel?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                            appendLine("[${idx + 1}] ${chunk.title}$sec:")
+                            appendLine(chunk.text.take(900))
+                            appendLine()
+                        }
+                    }.trim()
+                }
+            }
+        }
+
+        val workspacePrompt = workspace?.systemPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        val baseSystemPrompt = buildString {
+            appendLine(
+                workspacePrompt
+                    ?: "You are Emre, a sharp, helpful personal AI assistant built into Emre Gallery. " +
+                    "Answer clearly and naturally using Markdown when helpful (headings, bullet lists, fenced code blocks). " +
+                    "If Vault notes are provided below and relevant, ground your answer in them with [1], [2] citations; " +
+                    "otherwise answer directly from your own knowledge without inventing citations."
+            )
+            if (contextBlock.isNotEmpty()) {
+                appendLine()
+                appendLine(contextBlock)
+            }
+            appendLine()
+            append(ACTION_HINT_SUFFIX)
+        }.trim()
+
+        val chatMessages = buildList {
+            conversationHistory.takeLast(12).forEach { (userTurn, assistantTurn) ->
+                if (userTurn.isNotBlank()) add(AiChatMessage("user", userTurn))
+                if (assistantTurn.isNotBlank()) add(AiChatMessage("assistant", assistantTurn))
+            }
+            add(AiChatMessage("user", cleanQuery))
+        }
+
+        val remoteConfig = runCatching { AiPreferencesManager(appCtx).currentConfig() }.getOrNull()
+        val cloudAvailable = remoteConfig != null &&
+            remoteConfig.enabled &&
+            remoteConfig.isConfigured &&
+            !LocalVlmVisionAnalyzer.isOnDeviceEndpoint(remoteConfig.baseUrl)
+
+        val installedModel = runCatching {
+            if (!LlamaCppBridge.isAvailable()) return@runCatching null
+            val model = AiOcrEnricher.installedModels(appCtx).firstOrNull() ?: return@runCatching null
+            val gguf = DeepReadModelManager.ggufFile(appCtx, model)
+            if (DeepReadModelManager.isValidGgufFile(gguf)) model to gguf else null
+        }.getOrNull()
+
+        var cloudError: String? = null
+
+        // Try Cloud / Ollama streaming LLM when AUTO or CLOUD
+        if (engineMode != AskLlmEngineMode.LOCAL && cloudAvailable) {
+            val label = remoteConfig!!.modelId.trim().ifBlank { "Cloud LLM" }
+            onStatus("Streaming from $label…")
+            val result = CustomAiClient().streamChat(
+                config = remoteConfig,
+                messages = chatMessages,
+                systemPrompt = baseSystemPrompt,
+                temperature = 0.6,
+                maxTokens = tuning.qaMaxResponseTokens.coerceAtLeast(1024),
+                onDelta = onDelta
+            )
+            result.onSuccess { raw ->
+                val (cleanAnswer, actions) = VaultAssistantActions.parseActionsFromAnswer(raw)
+                return VaultQaAnswer(
+                    answerText = cleanAnswer.ifBlank { raw },
+                    citations = citations,
+                    engineLabel = label,
+                    isExtractiveFallback = false,
+                    suggestedActions = actions
+                )
+            }.onFailure { err ->
+                cloudError = err.message ?: "Cloud LLM request failed"
+            }
+        }
+
+        // Try on-device GGUF via LlamaCppBridge when AUTO (fallback) or LOCAL
+        if (engineMode != AskLlmEngineMode.CLOUD && installedModel != null) {
+            val (model, gguf) = installedModel
+            onStatus("Generating on-device (${model.shortName})…")
+            val localPrompt = buildString {
+                appendLine("System: $baseSystemPrompt")
+                appendLine()
+                chatMessages.forEach { msg ->
+                    val roleTag = if (msg.role == "assistant") "Assistant" else "User"
+                    appendLine("$roleTag: ${msg.content}")
+                    appendLine()
+                }
+                append("Assistant:")
+            }
+            val generated = runCatching {
+                LlamaCppBridge.generateText(
+                    modelPath = gguf.absolutePath,
+                    prompt = localPrompt,
+                    grammar = null,
+                    maxTokens = tuning.qaMaxResponseTokens.coerceAtLeast(512),
+                    threads = DEFAULT_THREADS
+                ).trim()
+            }.getOrNull()
+            if (!generated.isNullOrBlank()) {
+                val (cleanAnswer, actions) = VaultAssistantActions.parseActionsFromAnswer(generated)
+                val finalText = cleanAnswer.ifBlank { generated }
+                onDelta(finalText)
+                return VaultQaAnswer(
+                    answerText = finalText,
+                    citations = citations,
+                    engineLabel = model.shortName,
+                    isExtractiveFallback = false,
+                    suggestedActions = actions
+                )
+            }
+        }
+
+        // Honest, actionable message when no LLM succeeded
+        val fallbackMsg = when {
+            cloudError != null -> "Could not reach the configured AI model: $cloudError
+
+Check your API key, endpoint URL, or network in AI Settings."
+            engineMode == AskLlmEngineMode.CLOUD -> "No cloud or Ollama model is enabled. Open AI Settings to add an OpenAI, Gemini, Anthropic, OpenRouter, or Ollama endpoint."
+            engineMode == AskLlmEngineMode.LOCAL -> "No on-device GGUF model is installed. Open AI Settings to download a local model, or switch engine mode to Auto / Cloud."
+            else -> "No LLM is configured yet. Tap the model pill above to open AI Settings and connect Gemini, OpenAI, Anthropic, Ollama, or download an on-device GGUF model."
+        }
+        onDelta(fallbackMsg)
+        return VaultQaAnswer(
+            answerText = fallbackMsg,
+            citations = citations,
+            engineLabel = "Setup required",
+            isExtractiveFallback = true
+        )
+    }
 
     suspend fun answer(
         context: Context,

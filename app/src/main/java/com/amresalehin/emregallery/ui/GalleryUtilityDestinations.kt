@@ -130,7 +130,8 @@ fun GalleryUtilityDestinationHost(
             media = visibleMediaState.homeVisibleMedia,
             bottomContentPadding = bottomContentPadding,
             onOpenMenu = { viewModel.navigation.setSidePanelVisible(true) },
-            onOpenMedia = onOpenInViewer
+            onOpenMedia = onOpenInViewer,
+            onOpenAiSettings = { viewModel.navigation.navigateTo(Destination.AI_SETTINGS) }
         )
 
         Destination.MEDIA_INBOX -> MediaInboxScreen(

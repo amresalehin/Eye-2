@@ -1360,7 +1360,7 @@ fun VaultSearchHitsSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VaultWorkspaceEditorDialog(
+internal fun VaultWorkspaceEditorDialog(
     existing: VaultWorkspace?,
     onDismiss: () -> Unit,
     onSave: (name: String, systemPrompt: String, pinnedFolders: List<String>) -> Unit,
@@ -1490,7 +1490,7 @@ private fun VaultWorkspaceEditorDialog(
 }
 
 @Composable
-private fun VaultChatHistoryDialog(
+internal fun VaultChatHistoryDialog(
     workspaceName: String,
     threads: List<VaultChatThread>,
     activeThreadId: String?,
@@ -1597,7 +1597,7 @@ private fun VaultChatHistoryDialog(
 }
 
 @Composable
-private fun VaultTagCitedFilesDialog(
+internal fun VaultTagCitedFilesDialog(
     fileCount: Int,
     onDismiss: () -> Unit,
     onApplyTags: (String) -> Unit
