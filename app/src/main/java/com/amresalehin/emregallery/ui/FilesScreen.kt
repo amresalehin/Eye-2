@@ -1175,7 +1175,7 @@ fun FilesScreen(
             if (!isOnLanding && !isSearchActive && activeCategory == null && !isCurrentSaf) {
                 PathBreadcrumbBar(
                     rootPath = activeVolumeRoot,
-                    rootLabel = storageVolumes.firstOrNull { it.rootPath == activeVolumeRoot }?.name ?: "Internal",
+                    rootLabel = if (activeVolumeRoot == "/") "/" else storageVolumes.firstOrNull { it.rootPath == activeVolumeRoot }?.name ?: "Internal",
                     currentPath = currentPath,
                     onSelectPath = { target ->
                         closeSearch()
@@ -1388,6 +1388,23 @@ fun FilesScreen(
                             triggerRefresh(res.affectedPaths)
                         },
                         onDelete = { deleteTargets = listOf(entry) },
+                        onToggleKnowledgeIndex = {
+                            scope.launch {
+                                val added = withContext(Dispatchers.IO) {
+                                    val appCtx = context.applicationContext
+                                    if (com.amresalehin.emregallery.pkm.KnowledgeVaultManager.isFolderIndexed(appCtx, entry.path)) {
+                                        com.amresalehin.emregallery.pkm.KnowledgeVaultManager.removeIndexedFolder(appCtx, entry.path)
+                                        false
+                                    } else {
+                                        com.amresalehin.emregallery.pkm.KnowledgeVaultManager.addIndexedFolder(appCtx, entry.path)
+                                    }
+                                }
+                                onShowMessage(
+                                    if (added) "Added "${entry.name}" to Knowledge Index"
+                                    else "Removed "${entry.name}" from Knowledge Index"
+                                )
+                            }
+                        },
                         onTagsAndNote = { sidecarTarget = entry },
                         onProperties = { propertiesTarget = entry },
                         onBookmarkToggled = { added ->
@@ -1469,7 +1486,14 @@ fun FilesScreen(
                                     vaultNoteCount = vaultNoteCount,
                                     onOpenVault = {
                                         val vaultRoot = com.amresalehin.emregallery.pkm.KnowledgeVaultManager.resolveVaultRoot(context)
-                                        navigateToPath(vaultRoot.absolutePath, vaultRoot.absolutePath)
+                                        val matchingVolume = storageVolumes.firstOrNull {
+                                            !SafStorageBridge.isSafPath(it.rootPath) &&
+                                                FileExplorerHardening.isWithinRoot(vaultRoot.absolutePath, it.rootPath)
+                                        }
+                                        navigateToPath(
+                                            targetPath = vaultRoot.absolutePath,
+                                            newVolumeRoot = matchingVolume?.rootPath ?: "/"
+                                        )
                                     },
                                     onOpenDailyNote = {
                                         showDailyNoteDialog = true
@@ -2018,29 +2042,6 @@ fun FilesScreen(
         )
     }
 
-    if (showNewVaultNoteDialog) {
-        val vaultRoot = remember(context) {
-            com.amresalehin.emregallery.pkm.KnowledgeVaultManager.resolveVaultRoot(context)
-        }
-        val targetVaultDir = remember(currentPath, vaultRoot) {
-            val cur = File(currentPath)
-            if (cur.absolutePath.startsWith(vaultRoot.absolutePath)) cur else null
-        }
-        NewVaultNoteDialog(
-            targetDir = targetVaultDir,
-            onDismiss = { showNewVaultNoteDialog = false },
-            onCreated = { created ->
-                triggerRefresh(listOf(created.absolutePath))
-                activeMarkdownFile = created
-                scope.launch {
-                    vaultNoteCount = withContext(Dispatchers.IO) {
-                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
-                    }
-                }
-            }
-        )
-    }
-
     sidecarTarget?.let { entry ->
         FileSidecarEditorDialog(
             file = File(entry.path),
@@ -2049,12 +2050,42 @@ fun FilesScreen(
         )
     }
 
-    activeMarkdownFile?.let { mdFile ->
-        InAppMarkdownNoteDialog(
-            file = mdFile,
-            onDismiss = { activeMarkdownFile = null },
-            onSaved = { triggerRefresh(listOf(mdFile.absolutePath)) }
-        )
+    if (showNewVaultNoteDialog || activeMarkdownFile != null) {
+        val vaultRoot = remember(context) {
+            com.amresalehin.emregallery.pkm.KnowledgeVaultManager.resolveVaultRoot(context)
+        }
+        val targetVaultDir = remember(currentPath, vaultRoot) {
+            val cur = File(currentPath)
+            if (cur.absolutePath.startsWith(vaultRoot.absolutePath)) cur else null
+        }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {
+                showNewVaultNoteDialog = false
+                activeMarkdownFile = null
+            },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            VaultNoteEditorScreen(
+                existingFile = activeMarkdownFile,
+                targetDir = if (activeMarkdownFile == null) targetVaultDir else null,
+                startInEditMode = activeMarkdownFile == null,
+                onBack = {
+                    showNewVaultNoteDialog = false
+                    activeMarkdownFile = null
+                },
+                onSaved = { savedFile ->
+                    triggerRefresh(listOf(savedFile.absolutePath))
+                    scope.launch {
+                        vaultNoteCount = withContext(Dispatchers.IO) {
+                            com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+                        }
+                    }
+                }
+            )
+        }
     }
 
     createDialogIsFolder?.let { isFolder ->
@@ -2279,7 +2310,7 @@ fun FilesScreen(
 }
 
 private enum class SingleFileAction {
-    OPEN, OPEN_IN_GANDER, OPEN_WITH, OPEN_IN_NEW_TAB, ANALYZE_TREE, CONVERT, INSPECT_HEX, RENAME, COPY, MOVE, COMPRESS, EXTRACT, ENCRYPT_DECRYPT, SHARE, BOOKMARK, TAGS_AND_NOTE, PROPERTIES, DELETE
+    OPEN, OPEN_IN_GANDER, OPEN_WITH, OPEN_IN_NEW_TAB, ANALYZE_TREE, CONVERT, INSPECT_HEX, RENAME, COPY, MOVE, COMPRESS, EXTRACT, ENCRYPT_DECRYPT, SHARE, BOOKMARK, TOGGLE_KNOWLEDGE_INDEX, TAGS_AND_NOTE, PROPERTIES, DELETE
 }
 
 private fun handleSingleFileAction(
@@ -2301,6 +2332,7 @@ private fun handleSingleFileAction(
     onEncryptDecrypt: (Boolean) -> Unit,
     onExtractFinished: (FileOperationResult) -> Unit,
     onDelete: () -> Unit,
+    onToggleKnowledgeIndex: () -> Unit,
     onTagsAndNote: () -> Unit,
     onProperties: () -> Unit,
     onBookmarkToggled: (Boolean) -> Unit,
@@ -2368,6 +2400,7 @@ private fun handleSingleFileAction(
                 onBookmarkToggled(added)
             }
         }
+        SingleFileAction.TOGGLE_KNOWLEDGE_INDEX -> onToggleKnowledgeIndex()
         SingleFileAction.TAGS_AND_NOTE -> onTagsAndNote()
         SingleFileAction.PROPERTIES -> onProperties()
         SingleFileAction.DELETE -> onDelete()
@@ -2978,6 +3011,18 @@ private fun FileItemOptionsMenu(
                     onClick = { onDismiss(); onAction(SingleFileAction.SHARE) }
                 )
             } else {
+                val contextForMenu = LocalContext.current
+                val isKnowledgeIndexed = remember(entry.path, expanded) {
+                    com.amresalehin.emregallery.pkm.KnowledgeVaultManager.isFolderIndexed(
+                        contextForMenu,
+                        entry.path
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(if (isKnowledgeIndexed) "Remove from Knowledge Index" else "Index for Knowledge") },
+                    leadingIcon = { Icon(Icons.Outlined.FolderCopy, contentDescription = null) },
+                    onClick = { onDismiss(); onAction(SingleFileAction.TOGGLE_KNOWLEDGE_INDEX) }
+                )
                 DropdownMenuItem(
                     text = { Text("Pin / Unpin folder") },
                     leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },

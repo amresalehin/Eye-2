@@ -23,15 +23,13 @@ data class VaultQaAnswer(
 
 /**
  * Grounded Q&A engine over matched Vault notes and indexed local documents.
- * Uses [ContextCompactor] to fit ranked chunks within the device's RAM-scaled token window,
- * runs on-device generation via [LlamaCppBridge] when a local GGUF model is installed,
- * and falls back cleanly to a cited extractive summary when no local LLM is available.
+ * Uses [ContextCompactor] to fit ranked chunks within the user's configured or RAM-scaled
+ * token window, runs on-device generation via [LlamaCppBridge] when a local GGUF model is
+ * installed, and falls back cleanly to a cited extractive summary when no local LLM is available.
  */
 object VaultGroundedQaEngine {
 
-    private const val MAX_SOURCE_CHUNKS = 5
     private const val MAX_FILE_READ_CHARS = 1600
-    private const val MAX_GENERATION_TOKENS = 256
     private const val DEFAULT_THREADS = 4
 
     fun answer(
@@ -50,7 +48,8 @@ object VaultGroundedQaEngine {
         }
 
         val appCtx = context.applicationContext
-        val rankedChunks = vaultHits.take(MAX_SOURCE_CHUNKS).map { hit ->
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        val rankedChunks = vaultHits.take(tuning.qaMaxSourceChunks).map { hit ->
             val localPath = KnowledgeUri.extractLocalPath(hit.uri)
             val richBody = readExcerptForQa(localPath, fallback = hit.snippet)
             GroundedContextChunk(
@@ -68,11 +67,17 @@ object VaultGroundedQaEngine {
             memInfo.totalMem
         }.getOrDefault(0L)
 
+        val resolvedContextWindow = if (tuning.qaContextWindowTokens > 0) {
+            tuning.qaContextWindowTokens
+        } else {
+            ContextCompactor.recommendContextWindowTokens(totalRamBytes)
+        }
+
         val compacted = ContextCompactor.buildGroundedPrompt(
             userQuery = cleanQuery,
             rankedChunks = rankedChunks,
-            contextWindowTokens = ContextCompactor.recommendContextWindowTokens(totalRamBytes),
-            requestedMaxPredictTokens = MAX_GENERATION_TOKENS
+            contextWindowTokens = resolvedContextWindow,
+            requestedMaxPredictTokens = tuning.qaMaxResponseTokens
         )
 
         val citations = compacted.includedCitations.mapIndexed { idx, chunk ->
@@ -84,6 +89,15 @@ object VaultGroundedQaEngine {
             )
         }
 
+        val fullPrompt = buildString {
+            val sys = tuning.qaSystemPrompt.trim()
+            if (sys.isNotEmpty()) {
+                appendLine(sys)
+                appendLine()
+            }
+            append(compacted.formattedPrompt)
+        }
+
         val installedModel = runCatching { AiOcrEnricher.installedModels(appCtx).firstOrNull() }.getOrNull()
         if (installedModel != null && LlamaCppBridge.isAvailable()) {
             val gguf = DeepReadModelManager.ggufFile(appCtx, installedModel)
@@ -91,9 +105,9 @@ object VaultGroundedQaEngine {
                 val generated = runCatching {
                     LlamaCppBridge.generateText(
                         modelPath = gguf.absolutePath,
-                        prompt = compacted.formattedPrompt,
+                        prompt = fullPrompt,
                         grammar = null,
-                        maxTokens = MAX_GENERATION_TOKENS,
+                        maxTokens = tuning.qaMaxResponseTokens,
                         threads = DEFAULT_THREADS
                     ).trim()
                 }.getOrNull()

@@ -36,6 +36,7 @@ object KnowledgeVaultManager {
     private const val DEFAULT_VAULT_DIR_NAME = "EmreVault"
     private const val PREFS_NAME = "emre_pkm_prefs"
     private const val KEY_VAULT_ROOT = "vault_root_path"
+    private const val KEY_INDEXED_FOLDERS = "indexed_local_folders"
 
     fun resolveVaultRoot(context: Context): File {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -54,6 +55,65 @@ object KnowledgeVaultManager {
         prefs.edit().apply {
             if (path.isNullOrBlank()) remove(KEY_VAULT_ROOT) else putString(KEY_VAULT_ROOT, path.trim())
         }.apply()
+    }
+
+    fun getIndexedFolders(context: Context): List<File> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getStringSet(KEY_INDEXED_FOLDERS, emptySet()).orEmpty()
+        return raw.mapNotNull { path ->
+            val trimmed = path.trim()
+            if (trimmed.isEmpty()) null else File(trimmed)
+        }.distinctBy { it.absolutePath }.sortedBy { it.absolutePath.lowercase(Locale.ROOT) }
+    }
+
+    fun addIndexedFolder(context: Context, path: String): Boolean {
+        val clean = path.trim()
+        if (clean.isEmpty()) return false
+        val dir = File(clean)
+        if (!dir.exists() || !dir.isDirectory) return false
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val updated = LinkedHashSet(prefs.getStringSet(KEY_INDEXED_FOLDERS, emptySet()).orEmpty())
+        updated.add(dir.absolutePath)
+        prefs.edit().putStringSet(KEY_INDEXED_FOLDERS, updated).apply()
+        KnowledgeLinkEvents.notifyChanged()
+        return true
+    }
+
+    fun removeIndexedFolder(context: Context, path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty()) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val updated = LinkedHashSet(prefs.getStringSet(KEY_INDEXED_FOLDERS, emptySet()).orEmpty())
+        updated.remove(clean)
+        updated.remove(File(clean).absolutePath)
+        prefs.edit().putStringSet(KEY_INDEXED_FOLDERS, updated).apply()
+        KnowledgeLinkEvents.notifyChanged()
+    }
+
+    fun isFolderIndexed(context: Context, path: String): Boolean {
+        val target = File(path.trim()).absolutePath
+        val vaultPath = resolveVaultRoot(context).absolutePath
+        if (target == vaultPath) return true
+        return getIndexedFolders(context).any { it.absolutePath == target }
+    }
+
+    /**
+     * Returns all knowledge roots to crawl/search: the primary Vault root (`isVault = true`)
+     * followed by all user-added local folders (`isVault = false`), deduplicated.
+     */
+    fun getAllKnowledgeRoots(context: Context): List<Pair<File, Boolean>> {
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<Pair<File, Boolean>>()
+        val vaultRoot = resolveVaultRoot(context)
+        if (seen.add(vaultRoot.absolutePath)) {
+            result.add(vaultRoot to true)
+        }
+        for (folder in getIndexedFolders(context)) {
+            if (folder.exists() && folder.isDirectory && seen.add(folder.absolutePath)) {
+                result.add(folder to false)
+            }
+        }
+        return result
     }
 
     fun saveMarkdownNote(

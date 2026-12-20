@@ -27,13 +27,13 @@ data class FileIndexSkipDecision(
 )
 
 /**
- * File Brain-inspired incremental filesystem crawler & hybrid search fusion engine,
+ * Incremental filesystem crawler & hybrid search fusion engine,
  * hardened for mobile Android storage and SQLite Int8 vector constraints:
  *
  * - Default noisy-directory exclusion list (`.git`, `.ts`, `node_modules`, `build`, `cache`, etc.)
+ *   plus user-configured exclusions from [KnowledgeIndexingSettings]
  * - Fast-path `mtime + size` short-circuit before hashing/re-embedding
- * - Hard per-file size cap (15 MB) and chunk cap (`MAX_CHUNKS_PER_FILE = 32`) so large PDFs
- *   never stall background indexing or bloat Int8 vector storage
+ * - Configurable per-file size cap, chunk cap, and file-extension allowlist
  * - Reciprocal Rank Fusion (RRF, `k = 60`) merging lexical FTS hits and semantic Int8 vector hits
  */
 object UnifiedKnowledgeIndexer {
@@ -54,10 +54,13 @@ object UnifiedKnowledgeIndexer {
         "json", "yaml", "yml", "xml", "html", "htm", "org"
     )
 
-    fun isIgnoredDirectoryName(name: String): Boolean {
+    fun isIgnoredDirectoryName(
+        name: String,
+        ignoredDirectories: Set<String> = DEFAULT_IGNORED_DIRECTORIES
+    ): Boolean {
         val lower = name.trim().lowercase(Locale.ROOT)
         if (lower.isEmpty()) return false
-        return lower in DEFAULT_IGNORED_DIRECTORIES || lower.startsWith(".trash")
+        return lower in ignoredDirectories || lower.startsWith(".trash")
     }
 
     /**
@@ -72,18 +75,20 @@ object UnifiedKnowledgeIndexer {
 
     fun evaluateFileForIndexing(
         file: File,
-        cachedFingerprint: String? = null
+        cachedFingerprint: String? = null,
+        allowedExtensions: Set<String> = INDEXABLE_EXTENSIONS,
+        maxFileSizeBytes: Long = MAX_FILE_SIZE_BYTES
     ): FileIndexSkipDecision {
         if (!file.exists() || !file.isFile) {
             return FileIndexSkipDecision(false, "missing")
         }
         val ext = TagSpacesSidecarCodec.extractFileExtension(file.name)
-        if (ext !in INDEXABLE_EXTENSIONS) {
+        if (ext !in allowedExtensions) {
             return FileIndexSkipDecision(false, "unsupported_extension")
         }
         val size = file.length()
         if (size <= 0L) return FileIndexSkipDecision(false, "empty")
-        if (size > MAX_FILE_SIZE_BYTES) return FileIndexSkipDecision(false, "exceeds_size_cap")
+        if (size > maxFileSizeBytes) return FileIndexSkipDecision(false, "exceeds_size_cap")
 
         val fingerprint = fastFingerprint(file)
         if (cachedFingerprint != null && cachedFingerprint == fingerprint) {
@@ -102,10 +107,17 @@ object UnifiedKnowledgeIndexer {
         context: Context,
         rootDir: File,
         isVaultRoot: Boolean = false,
-        maxFilesPerPass: Int = 200
+        maxFilesPerPass: Int? = null
     ): Int {
         if (!rootDir.exists() || !rootDir.isDirectory) return 0
         val appCtx = context.applicationContext
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        val effectiveMaxFiles = maxFilesPerPass ?: tuning.maxFilesPerPass
+        val effectiveIgnored = tuning.effectiveIgnoredDirectories
+        val effectiveExtensions = tuning.effectiveExtensions
+        val maxFileSizeBytes = tuning.maxFileSizeBytes
+        val maxChunksPerFile = tuning.maxChunksPerFile
+
         val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
         val knowledgeStore = MediaKnowledgeStore.getInstance(appCtx)
         val existingHashes = knowledgeStore.getIndexedHashes(profile.knowledgeModelId)
@@ -114,18 +126,22 @@ object UnifiedKnowledgeIndexer {
         val stack = ArrayDeque<File>()
         stack.add(rootDir)
 
-        while (stack.isNotEmpty() && indexed < maxFilesPerPass) {
+        while (stack.isNotEmpty() && indexed < effectiveMaxFiles) {
             val current = stack.removeFirst()
             val children = current.listFiles() ?: continue
             for (child in children) {
-                if (indexed >= maxFilesPerPass) break
+                if (indexed >= effectiveMaxFiles) break
                 if (child.isDirectory) {
-                    if (!isIgnoredDirectoryName(child.name)) {
+                    if (!isIgnoredDirectoryName(child.name, effectiveIgnored)) {
                         stack.add(child)
                     }
                     continue
                 }
-                val decision = evaluateFileForIndexing(child)
+                val decision = evaluateFileForIndexing(
+                    file = child,
+                    allowedExtensions = effectiveExtensions,
+                    maxFileSizeBytes = maxFileSizeBytes
+                )
                 if (!decision.shouldIndex) continue
 
                 val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
@@ -164,7 +180,7 @@ object UnifiedKnowledgeIndexer {
                     lastModifiedMillis = child.lastModified(),
                     chunkWordLimit = profile.chunkWordLimit,
                     chunkWordOverlap = profile.chunkWordOverlap,
-                    maxChunks = MAX_CHUNKS_PER_FILE
+                    maxChunks = maxChunksPerFile
                 )
 
                 if (existingHashes[canonicalUri] == doc.contentHash) continue
@@ -244,8 +260,75 @@ object UnifiedKnowledgeIndexer {
             .take(limit)
     }
 
+    suspend fun indexAllKnowledgeRoots(
+        context: Context,
+        maxFilesPerRoot: Int? = null
+    ): Int {
+        val appCtx = context.applicationContext
+        val effectiveLimit = maxFilesPerRoot ?: KnowledgeIndexingSettings.load(appCtx).maxFilesPerPass
+        var totalIndexed = 0
+        for ((rootDir, isVault) in KnowledgeVaultManager.getAllKnowledgeRoots(appCtx)) {
+            totalIndexed += indexDirectoryIntoKnowledgeStore(
+                context = appCtx,
+                rootDir = rootDir,
+                isVaultRoot = isVault,
+                maxFilesPerPass = effectiveLimit
+            )
+        }
+        return totalIndexed
+    }
+
     fun countVaultNotes(context: Context): Int {
-        val root = KnowledgeVaultManager.resolveVaultRoot(context.applicationContext)
+        val appCtx = context.applicationContext
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        val root = KnowledgeVaultManager.resolveVaultRoot(appCtx)
+        return countIndexableFilesInDir(
+            root = root,
+            ignoredDirectories = tuning.effectiveIgnoredDirectories,
+            allowedExtensions = tuning.effectiveExtensions,
+            maxFileSizeBytes = tuning.maxFileSizeBytes
+        )
+    }
+
+    fun countAllKnowledgeFiles(context: Context): Int {
+        val appCtx = context.applicationContext
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        val effectiveIgnored = tuning.effectiveIgnoredDirectories
+        val effectiveExtensions = tuning.effectiveExtensions
+        val maxFileSizeBytes = tuning.maxFileSizeBytes
+        val seenPaths = HashSet<String>()
+        var count = 0
+        for ((root, _) in KnowledgeVaultManager.getAllKnowledgeRoots(appCtx)) {
+            if (!root.exists() || !root.isDirectory) continue
+            val stack = ArrayDeque<File>()
+            stack.add(root)
+            while (stack.isNotEmpty()) {
+                val dir = stack.removeFirst()
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        if (!isIgnoredDirectoryName(child.name, effectiveIgnored)) stack.add(child)
+                    } else {
+                        val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
+                        if (ext in effectiveExtensions &&
+                            child.length() in 1L..maxFileSizeBytes &&
+                            seenPaths.add(child.absolutePath)
+                        ) {
+                            count++
+                        }
+                    }
+                }
+            }
+        }
+        return count
+    }
+
+    private fun countIndexableFilesInDir(
+        root: File,
+        ignoredDirectories: Set<String> = DEFAULT_IGNORED_DIRECTORIES,
+        allowedExtensions: Set<String> = INDEXABLE_EXTENSIONS,
+        maxFileSizeBytes: Long = MAX_FILE_SIZE_BYTES
+    ): Int {
         if (!root.exists() || !root.isDirectory) return 0
         var count = 0
         val stack = ArrayDeque<File>()
@@ -255,10 +338,10 @@ object UnifiedKnowledgeIndexer {
             val children = dir.listFiles() ?: continue
             for (child in children) {
                 if (child.isDirectory) {
-                    if (!isIgnoredDirectoryName(child.name)) stack.add(child)
+                    if (!isIgnoredDirectoryName(child.name, ignoredDirectories)) stack.add(child)
                 } else {
                     val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
-                    if (ext in INDEXABLE_EXTENSIONS) count++
+                    if (ext in allowedExtensions && child.length() in 1L..maxFileSizeBytes) count++
                 }
             }
         }
@@ -266,93 +349,105 @@ object UnifiedKnowledgeIndexer {
     }
 
     /**
-     * Searches the local Markdown Vault (notes, clips, daily notes) and `.ts/` sidecars.
-     * When [query] is blank, returns the most recently modified vault notes.
+     * Searches the local Markdown Vault (notes, clips, daily notes) and indexed local folders.
+     * When [query] is blank, returns the most recently modified notes/docs.
      */
     fun searchVaultAndIndexedDocs(
         context: Context,
         query: String,
         limit: Int = 25
     ): List<UnifiedKnowledgeHit> {
-        val root = KnowledgeVaultManager.resolveVaultRoot(context.applicationContext)
-        if (!root.exists() || !root.isDirectory) return emptyList()
+        val appCtx = context.applicationContext
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        val effectiveIgnored = tuning.effectiveIgnoredDirectories
+        val effectiveExtensions = tuning.effectiveExtensions
+        val maxFileSizeBytes = tuning.maxFileSizeBytes
+
+        val roots = KnowledgeVaultManager.getAllKnowledgeRoots(appCtx)
+        if (roots.isEmpty()) return emptyList()
         val tokens = query.trim().lowercase(Locale.ROOT)
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
 
+        val seenPaths = HashSet<String>()
         val candidates = ArrayList<Pair<Long, UnifiedKnowledgeHit>>()
-        val stack = ArrayDeque<File>()
-        stack.add(root)
-        while (stack.isNotEmpty()) {
-            val dir = stack.removeFirst()
-            val children = dir.listFiles() ?: continue
-            for (child in children) {
-                if (child.isDirectory) {
-                    if (!isIgnoredDirectoryName(child.name)) stack.add(child)
-                    continue
-                }
-                val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
-                if (ext !in INDEXABLE_EXTENSIONS || child.length() > MAX_FILE_SIZE_BYTES) continue
-
-                val rawText = if (ext == "md" || ext == "markdown" || ext == "txt") {
-                    runCatching { child.readText(Charsets.UTF_8).take(32_768) }.getOrDefault("")
-                } else {
-                    ""
-                }
-                val parsed = if (ext == "md" || ext == "markdown") {
-                    KnowledgeVaultManager.parseMarkdownWithFrontmatter(rawText, child.nameWithoutExtension)
-                } else {
-                    null
-                }
-                val sidecar = TagSpacesSidecarCodec.readFileSidecar(child)
-                val title = parsed?.metadata?.title ?: child.name
-                val body = parsed?.body ?: rawText
-                val tags = (parsed?.metadata?.tags.orEmpty() + TagSpacesSidecarCodec.getAllTagsForFile(child)).distinct()
-                val searchable = buildString {
-                    append(title).append(' ')
-                    append(child.name).append(' ')
-                    append(tags.joinToString(" ")).append(' ')
-                    append(sidecar?.description.orEmpty()).append(' ')
-                    append(body)
-                }.lowercase(Locale.ROOT)
-
-                val score: Float
-                val snippet: String
-                if (tokens.isEmpty()) {
-                    score = 1.0f
-                    snippet = body.replace(Regex("\\s+"), " ").trim().take(160)
-                } else {
-                    val matchedTokens = tokens.count { it in searchable }
-                    if (matchedTokens == 0) continue
-                    val titleHits = tokens.count { it in title.lowercase(Locale.ROOT) }
-                    score = (matchedTokens.toFloat() / tokens.size.toFloat()) + (titleHits * 0.5f)
-                    val firstTok = tokens.firstOrNull { it in body.lowercase(Locale.ROOT) }
-                    snippet = if (firstTok != null) {
-                        val idx = body.lowercase(Locale.ROOT).indexOf(firstTok)
-                        val start = (idx - 40).coerceAtLeast(0)
-                        val end = (idx + 120).coerceAtMost(body.length)
-                        body.substring(start, end).replace(Regex("\\s+"), " ").trim()
-                    } else {
-                        body.replace(Regex("\\s+"), " ").trim().take(160)
+        for ((root, isVaultRoot) in roots) {
+            if (!root.exists() || !root.isDirectory) continue
+            val stack = ArrayDeque<File>()
+            stack.add(root)
+            while (stack.isNotEmpty()) {
+                val dir = stack.removeFirst()
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        if (!isIgnoredDirectoryName(child.name, effectiveIgnored)) stack.add(child)
+                        continue
                     }
-                }
+                    val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
+                    if (ext !in effectiveExtensions || child.length() > maxFileSizeBytes) continue
+                    if (!seenPaths.add(child.absolutePath)) continue
 
-                val kind = if (ext == "md" || ext == "markdown") KnowledgeKind.NOTE else KnowledgeKind.FILE
-                val uri = if (kind == KnowledgeKind.NOTE) {
-                    KnowledgeUri.forNote(child.absolutePath)
-                } else {
-                    KnowledgeUri.forFile(child.absolutePath)
-                }
-                candidates.add(
-                    child.lastModified() to UnifiedKnowledgeHit(
-                        uri = uri,
-                        kind = kind,
-                        title = title,
-                        snippet = snippet,
-                        fusedScore = score,
-                        tags = tags
+                    val rawText = when (ext) {
+                        "md", "markdown", "txt", "org", "json", "csv", "log" -> {
+                            runCatching { child.readText(Charsets.UTF_8).take(32_768) }.getOrDefault("")
+                        }
+                        else -> ""
+                    }
+                    val parsed = if (ext == "md" || ext == "markdown") {
+                        KnowledgeVaultManager.parseMarkdownWithFrontmatter(rawText, child.nameWithoutExtension)
+                    } else {
+                        null
+                    }
+                    val sidecar = TagSpacesSidecarCodec.readFileSidecar(child)
+                    val title = parsed?.metadata?.title ?: child.name
+                    val body = parsed?.body ?: rawText
+                    val tags = (parsed?.metadata?.tags.orEmpty() + TagSpacesSidecarCodec.getAllTagsForFile(child)).distinct()
+                    val searchable = buildString {
+                        append(title).append(' ')
+                        append(child.name).append(' ')
+                        append(tags.joinToString(" ")).append(' ')
+                        append(sidecar?.description.orEmpty()).append(' ')
+                        append(body)
+                    }.lowercase(Locale.ROOT)
+
+                    val score: Float
+                    val snippet: String
+                    if (tokens.isEmpty()) {
+                        score = 1.0f
+                        snippet = body.replace(Regex("\\s+"), " ").trim().take(160)
+                    } else {
+                        val matchedTokens = tokens.count { it in searchable }
+                        if (matchedTokens == 0) continue
+                        val titleHits = tokens.count { it in title.lowercase(Locale.ROOT) }
+                        score = (matchedTokens.toFloat() / tokens.size.toFloat()) + (titleHits * 0.5f)
+                        val firstTok = tokens.firstOrNull { it in body.lowercase(Locale.ROOT) }
+                        snippet = if (firstTok != null) {
+                            val idx = body.lowercase(Locale.ROOT).indexOf(firstTok)
+                            val start = (idx - 40).coerceAtLeast(0)
+                            val end = (idx + 120).coerceAtMost(body.length)
+                            body.substring(start, end).replace(Regex("\\s+"), " ").trim()
+                        } else {
+                            body.replace(Regex("\\s+"), " ").trim().take(160)
+                        }
+                    }
+
+                    val kind = if (isVaultRoot && (ext == "md" || ext == "markdown")) KnowledgeKind.NOTE else KnowledgeKind.FILE
+                    val uri = if (kind == KnowledgeKind.NOTE) {
+                        KnowledgeUri.forNote(child.absolutePath)
+                    } else {
+                        KnowledgeUri.forFile(child.absolutePath)
+                    }
+                    candidates.add(
+                        child.lastModified() to UnifiedKnowledgeHit(
+                            uri = uri,
+                            kind = kind,
+                            title = title,
+                            snippet = snippet,
+                            fusedScore = score,
+                            tags = tags
+                        )
                     )
-                )
+                }
             }
         }
 

@@ -361,7 +361,7 @@ fun VaultFolderPickerDialog(
                     OutlinedButton(
                         onClick = {
                             val defaultDir = File(
-                                context.getExternalFilesDir(null) ?: context.filesDir,
+                                context.applicationContext.filesDir,
                                 "EmreVault"
                             )
                             pathInput = defaultDir.absolutePath
@@ -417,6 +417,132 @@ fun VaultFolderPickerDialog(
                 )
             ) {
                 Text(if (isSaving) "Saving…" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (!isSaving) onDismiss() }) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    )
+}
+
+@Composable
+fun AddIndexedFolderDialog(
+    onDismiss: () -> Unit,
+    onAdded: (File) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val documentsPath = remember {
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
+    }
+    val downloadsPath = remember {
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+    }
+    var pathInput by remember { mutableStateOf(documentsPath) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        title = {
+            Text(
+                text = "Add Local Folder",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = pathInput,
+                    onValueChange = { pathInput = it },
+                    label = { Text("Folder path") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { pathInput = documentsPath },
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Documents",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { pathInput = downloadsPath },
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Downloads",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = pathInput.trim()
+                    if (trimmed.isEmpty() || isSaving) return@Button
+                    isSaving = true
+                    scope.launch {
+                        val addedDir = withContext(Dispatchers.IO) {
+                            val dir = File(trimmed)
+                            if (KnowledgeVaultManager.addIndexedFolder(context.applicationContext, dir.absolutePath)) {
+                                dir
+                            } else {
+                                null
+                            }
+                        }
+                        isSaving = false
+                        if (addedDir != null) {
+                            Toast.makeText(context, "Added ${addedDir.name}", Toast.LENGTH_SHORT).show()
+                            onAdded(addedDir)
+                        } else {
+                            Toast.makeText(context, "Folder not found or inaccessible", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                enabled = pathInput.isNotBlank() && !isSaving,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            ) {
+                Text(if (isSaving) "Adding…" else "Add")
             }
         },
         dismissButton = {
@@ -647,367 +773,25 @@ fun FileSidecarEditorDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InAppMarkdownNoteDialog(
     file: File,
     onDismiss: () -> Unit,
     onSaved: () -> Unit = {}
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var isLoading by remember { mutableStateOf(true) }
-    var isEditing by remember { mutableStateOf(false) }
-    var isSaving by remember { mutableStateOf(false) }
-    var isMarkdown by remember { mutableStateOf(true) }
-    var noteTitle by remember { mutableStateOf(file.nameWithoutExtension) }
-    var noteBody by remember { mutableStateOf("") }
-    var noteTagsText by remember { mutableStateOf("") }
-    var parsedMeta by remember { mutableStateOf<VaultNoteMetadata?>(null) }
-
-    LaunchedEffect(file.absolutePath) {
-        isLoading = true
-        val ext = TagSpacesSidecarCodec.extractFileExtension(file.name)
-        val md = ext == "md" || ext == "markdown"
-        isMarkdown = md
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val raw = file.readText(Charsets.UTF_8)
-                if (md) {
-                    val parsed = KnowledgeVaultManager.parseMarkdownWithFrontmatter(
-                        rawMarkdown = raw,
-                        fallbackTitle = file.nameWithoutExtension
-                    )
-                    Triple(parsed.metadata, parsed.body, parsed.metadata.tags.joinToString(", "))
-                } else {
-                    Triple(
-                        VaultNoteMetadata(title = file.nameWithoutExtension),
-                        raw,
-                        ""
-                    )
-                }
-            }.getOrNull()
-        }
-        if (loaded != null) {
-            parsedMeta = loaded.first
-            noteTitle = loaded.first.title
-            noteBody = loaded.second
-            noteTagsText = loaded.third
-        }
-        isLoading = false
-    }
-
     Dialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(min = 260.dp, max = 640.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FolderCopy,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = noteTitle.ifBlank { file.nameWithoutExtension },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isEditing) {
-                            MaterialTheme.colorScheme.inverseSurface
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = !isLoading && !isSaving) {
-                                isEditing = !isEditing
-                            }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = null,
-                                tint = if (isEditing) {
-                                    MaterialTheme.colorScheme.inverseOnSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (isEditing) "Preview" else "Edit",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isEditing) {
-                                    MaterialTheme.colorScheme.inverseOnSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { if (!isSaving) onDismiss() },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                if (isLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(160.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                } else if (isEditing) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (isMarkdown) {
-                            OutlinedTextField(
-                                value = noteTitle,
-                                onValueChange = { noteTitle = it },
-                                label = { Text("Title") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = noteTagsText,
-                                onValueChange = { noteTagsText = it },
-                                label = { Text("Tags (comma-separated)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        OutlinedTextField(
-                            value = noteBody,
-                            onValueChange = { noteBody = it },
-                            label = { Text(if (isMarkdown) "Markdown" else "Text") },
-                            minLines = 8,
-                            maxLines = 18,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = { isEditing = false }, enabled = !isSaving) {
-                            Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                if (isSaving) return@Button
-                                isSaving = true
-                                scope.launch {
-                                    val saved = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val cleanTags = noteTagsText.split(',', ' ')
-                                                .map { it.trim().removePrefix("#") }
-                                                .mapNotNull { TagSpacesSidecarCodec.sanitizeTagTitle(it) }
-                                                .distinct()
-                                            val updatedMeta = (parsedMeta ?: VaultNoteMetadata(title = noteTitle)).copy(
-                                                title = noteTitle.trim().ifBlank { file.nameWithoutExtension },
-                                                tags = cleanTags
-                                            )
-                                            val outText = if (isMarkdown) {
-                                                KnowledgeVaultManager.renderMarkdownWithFrontmatter(
-                                                    meta = updatedMeta,
-                                                    body = noteBody.trim()
-                                                )
-                                            } else {
-                                                noteBody
-                                            }
-                                            file.writeText(outText, Charsets.UTF_8)
-                                            parsedMeta = updatedMeta
-                                            val uri = if (isMarkdown) {
-                                                KnowledgeUri.forNote(file.absolutePath)
-                                            } else {
-                                                KnowledgeUri.forFile(file.absolutePath)
-                                            }
-                                            KnowledgeLinkStore.getInstance(context.applicationContext)
-                                                .syncLinksFromText(uri, outText)
-                                            KnowledgeLinkEvents.notifyChanged()
-                                            true
-                                        }.getOrDefault(false)
-                                    }
-                                    isSaving = false
-                                    if (saved) {
-                                        isEditing = false
-                                        Toast.makeText(context, "Saved ${file.name}", Toast.LENGTH_SHORT).show()
-                                        onSaved()
-                                    } else {
-                                        Toast.makeText(context, "Could not save file", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            enabled = !isSaving,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.inverseSurface,
-                                contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isSaving) "Saving…" else "Save")
-                        }
-                    }
-                } else {
-                    val displayTags = remember(noteTagsText) {
-                        noteTagsText.split(',', ' ')
-                            .map { it.trim().removePrefix("#") }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (displayTags.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                displayTags.forEach { tag ->
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        )
-                                    ) {
-                                        Text(
-                                            text = "#$tag",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        parsedMeta?.sourceUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                            Text(
-                                text = url,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        val lines = remember(noteBody) { noteBody.lines() }
-                        if (noteBody.isBlank()) {
-                            Text(
-                                text = "Empty note. Tap Edit to start writing.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            lines.forEach { rawLine ->
-                                val line = rawLine.trimEnd()
-                                when {
-                                    line.startsWith("### ") -> Text(
-                                        text = line.removePrefix("### ").trim(),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    line.startsWith("## ") -> Text(
-                                        text = line.removePrefix("## ").trim(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    line.startsWith("# ") -> Text(
-                                        text = line.removePrefix("# ").trim(),
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    line.startsWith("- ") || line.startsWith("* ") -> Text(
-                                        text = "• ${line.drop(2).trim()}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(start = 6.dp)
-                                    )
-                                    line.isBlank() -> Spacer(Modifier.height(4.dp))
-                                    else -> Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        VaultNoteEditorScreen(
+            existingFile = file,
+            startInEditMode = false,
+            onBack = onDismiss,
+            onSaved = { onSaved() }
+        )
     }
 }
 
