@@ -463,38 +463,6 @@ class CustomAiClient(
         }
     }
 
-    /**
-     * Text-only completion helper for grounded Vault Q&A and lightweight knowledge tasks.
-     * Reuses the configured OpenAI-compatible, Ollama, Gemini native, or Anthropic native adapter.
-     */
-    suspend fun completeText(
-        config: AiConfig,
-        prompt: String,
-        systemPrompt: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
-        suspendRunCatching {
-            require(!com.amresalehin.emregallery.ocr.vlm.LocalVlmVisionAnalyzer.isOnDeviceEndpoint(config.baseUrl)) {
-                "On-device vision sentinel endpoint cannot be used for remote text completion."
-            }
-            validateCredentials(config)
-            val combinedPrompt = buildString {
-                val sys = systemPrompt?.trim().orEmpty()
-                if (sys.isNotEmpty()) {
-                    appendLine(sys)
-                    appendLine()
-                }
-                append(prompt.trim())
-            }
-            val adapter = selectAdapter(config.normalizedBaseUrl)
-            executePrompt(
-                adapter = adapter,
-                prompt = combinedPrompt,
-                jpegBase64 = null,
-                config = config,
-                expectJson = false
-            )
-        }
-    }
 
 
     /**

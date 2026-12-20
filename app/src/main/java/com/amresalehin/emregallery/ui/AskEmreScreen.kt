@@ -78,7 +78,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import com.amresalehin.emregallery.data.MediaItem
 import com.amresalehin.emregallery.pkm.AskLlmEngineMode
 import com.amresalehin.emregallery.pkm.AskLlmEngineSummary
 import com.amresalehin.emregallery.pkm.KnowledgeLinkEvents
@@ -114,10 +113,8 @@ private val CHAT_STARTER_PROMPTS = listOf(
  */
 @Composable
 fun AskEmreScreen(
-    @Suppress("UNUSED_PARAMETER") media: List<MediaItem>,
     bottomContentPadding: Dp,
     onOpenMenu: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onOpenMedia: (MediaItem, List<MediaItem>) -> Unit,
     onOpenAiSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
