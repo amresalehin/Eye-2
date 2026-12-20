@@ -8,7 +8,9 @@ data class GroundedContextChunk(
     val sourceUri: String,
     val title: String,
     val text: String,
-    val score: Float
+    val score: Float,
+    val chunkIndex: Int? = null,
+    val sectionLabel: String? = null
 )
 
 data class CompactedRagPrompt(
@@ -133,7 +135,12 @@ object ContextCompactor {
                 if (selected.isNotEmpty()) {
                     appendLine("[CONTEXT_START]")
                     selected.forEachIndexed { idx, chunk ->
-                        append("Context ${idx + 1} (${chunk.title}): ")
+                        val sectionSuffix = chunk.sectionLabel
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { " · $it" }
+                            .orEmpty()
+                        append("Context ${idx + 1} (${chunk.title}$sectionSuffix): ")
                         appendLine(chunk.text)
                         if (idx < selected.lastIndex) appendLine()
                     }

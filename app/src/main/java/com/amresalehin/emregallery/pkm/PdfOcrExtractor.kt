@@ -32,7 +32,7 @@ object PdfOcrExtractor {
 
     /**
      * Renders up to [maxPages] pages of [pdfFile] and runs on-device ML Kit OCR.
-     * Returns extracted text joined by blank lines, or an empty string if rendering/OCR fails.
+     * Emits `[Page N]` markers so chunked RAG citations can point to exact pages.
      */
     fun extractTextFromScannedPdf(
         context: Context,
@@ -83,6 +83,7 @@ object PdfOcrExtractor {
                                 val pageText = recognized?.text?.trim().orEmpty()
                                 if (pageText.isNotEmpty()) {
                                     if (sb.isNotEmpty()) sb.append("\n\n")
+                                    sb.append("[Page ").append(pageIndex + 1).append("]\n")
                                     sb.append(pageText)
                                 }
                             } finally {

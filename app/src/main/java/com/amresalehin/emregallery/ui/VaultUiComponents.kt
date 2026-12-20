@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -74,7 +75,14 @@ import com.amresalehin.emregallery.pkm.UnifiedKnowledgeHit
 import com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer
 import com.amresalehin.emregallery.pkm.VaultGroundedQaEngine
 import com.amresalehin.emregallery.pkm.VaultQaAnswer
+import com.amresalehin.emregallery.pkm.VaultActionType
+import com.amresalehin.emregallery.pkm.VaultAssistantAction
+import com.amresalehin.emregallery.pkm.VaultAssistantActions
+import com.amresalehin.emregallery.pkm.VaultChatThread
+import com.amresalehin.emregallery.pkm.VaultQaCitation
 import com.amresalehin.emregallery.pkm.VaultQaTurn
+import com.amresalehin.emregallery.pkm.VaultWorkspace
+import com.amresalehin.emregallery.pkm.VaultWorkspaceStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -521,14 +529,41 @@ fun VaultSearchHitsSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val workspaceStore = remember(context) { VaultWorkspaceStore.getInstance(context) }
+
     var activeNoteFile by remember { mutableStateOf<File?>(null) }
+    var workspaces by remember { mutableStateOf<List<VaultWorkspace>>(emptyList()) }
+    var activeWorkspaceId by remember { mutableStateOf(VaultWorkspace.DEFAULT_WORKSPACE_ID) }
+    var workspaceThreads by remember { mutableStateOf<List<VaultChatThread>>(emptyList()) }
+    var activeThreadId by remember { mutableStateOf<String?>(null) }
+    var showWorkspaceEditor by remember { mutableStateOf(false) }
+    var editingWorkspace by remember { mutableStateOf<VaultWorkspace?>(null) }
+    var showThreadHistory by remember { mutableStateOf(false) }
+    var tagCitationsTarget by remember { mutableStateOf<List<VaultQaCitation>?>(null) }
+    var runningActionKey by remember { mutableStateOf<String?>(null) }
+
     // Optional scope token: "tag:<name>" or "folder:<name>", null means All hits
     var selectedScope by remember(query) { mutableStateOf<String?>(null) }
-    var qaTurns by remember(query, selectedScope) { mutableStateOf<List<VaultQaTurn>>(emptyList()) }
-    var followUpInput by remember(query, selectedScope) { mutableStateOf("") }
-    var isAskingQa by remember(query, selectedScope) { mutableStateOf(false) }
+    var qaTurns by remember(query, selectedScope, activeWorkspaceId) { mutableStateOf<List<VaultQaTurn>>(emptyList()) }
+    var followUpInput by remember(query, selectedScope, activeWorkspaceId) { mutableStateOf("") }
+    var isAskingQa by remember(query, selectedScope, activeWorkspaceId) { mutableStateOf(false) }
 
-    if (hits.isEmpty()) return
+    LaunchedEffect(workspaceStore) {
+        workspaces = withContext(Dispatchers.IO) { workspaceStore.listWorkspaces() }
+    }
+
+    LaunchedEffect(workspaceStore, activeWorkspaceId) {
+        workspaceThreads = withContext(Dispatchers.IO) { workspaceStore.listThreads(activeWorkspaceId) }
+        activeThreadId = null
+    }
+
+    val activeWorkspace = remember(workspaces, activeWorkspaceId) {
+        workspaces.firstOrNull { it.id == activeWorkspaceId }
+            ?: workspaces.firstOrNull()
+            ?: VaultWorkspace(id = VaultWorkspace.DEFAULT_WORKSPACE_ID, name = "All Vault")
+    }
+
+    if (hits.isEmpty() && !isVaultOnlyMode) return
 
     val scopeOptions = remember(hits) {
         val folders = hits.mapNotNull { hit ->
@@ -543,22 +578,54 @@ fun VaultSearchHitsSection(
         }
     }
 
-    val scopedHits = remember(hits, selectedScope) {
-        val active = selectedScope ?: return@remember hits
+    val scopedHits = remember(hits, selectedScope, activeWorkspace) {
+        val workspaceFiltered = if (activeWorkspace.pinnedFolders.isNotEmpty() || activeWorkspace.pinnedFiles.isNotEmpty()) {
+            val folderPaths = activeWorkspace.pinnedFolders.map { File(it).absolutePath }
+            val filePaths = activeWorkspace.pinnedFiles.mapTo(HashSet()) { File(it).absolutePath }
+            hits.filter { hit ->
+                val path = KnowledgeUri.extractLocalPath(hit.uri) ?: return@filter false
+                path in filePaths || folderPaths.any { root -> UnifiedKnowledgeIndexer.isPathInsideRoot(path, root) }
+            }.ifEmpty { hits }
+        } else {
+            hits
+        }
+        val active = selectedScope ?: return@remember workspaceFiltered
         when {
             active.startsWith("tag:") -> {
                 val t = active.removePrefix("tag:")
-                hits.filter { hit -> hit.tags.any { it.equals(t, ignoreCase = true) } }
+                workspaceFiltered.filter { hit -> hit.tags.any { it.equals(t, ignoreCase = true) } }
             }
             active.startsWith("folder:") -> {
                 val f = active.removePrefix("folder:")
-                hits.filter { hit ->
+                workspaceFiltered.filter { hit ->
                     KnowledgeUri.extractLocalPath(hit.uri)?.let { File(it).parentFile?.name }
                         .equals(f, ignoreCase = true)
                 }
             }
-            else -> hits
-        }.ifEmpty { hits }
+            else -> workspaceFiltered
+        }.ifEmpty { workspaceFiltered }
+    }
+
+    fun openCitationFile(file: File) {
+        if (!file.exists()) return
+        if (isInAppEditableTextFile(file)) {
+            activeNoteFile = file
+        } else {
+            runCatching {
+                val contentUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                Toast.makeText(context, "Vault file: ${file.name}", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun submitVaultQuestion(questionText: String, appendToThread: Boolean) {
@@ -569,6 +636,8 @@ fun VaultSearchHitsSection(
         } else {
             emptyList()
         }
+        val currentWorkspace = activeWorkspace
+        val existingThreadId = if (appendToThread) activeThreadId else null
         isAskingQa = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -576,13 +645,62 @@ fun VaultSearchHitsSection(
                     context = context.applicationContext,
                     query = cleanQ,
                     vaultHits = scopedHits,
-                    conversationHistory = history
+                    conversationHistory = history,
+                    workspace = currentWorkspace
                 )
             }
             val newTurn = VaultQaTurn(question = cleanQ, answer = result)
+            val savedThreadId = withContext(Dispatchers.IO) {
+                val tid = existingThreadId ?: workspaceStore.createThread(
+                    workspaceId = currentWorkspace.id,
+                    title = cleanQ
+                ).id
+                workspaceStore.appendTurn(tid, newTurn)
+                tid
+            }
+            activeThreadId = savedThreadId
             qaTurns = if (appendToThread) qaTurns + newTurn else listOf(newTurn)
             if (appendToThread) followUpInput = ""
+            workspaceThreads = withContext(Dispatchers.IO) {
+                workspaceStore.listThreads(currentWorkspace.id)
+            }
             isAskingQa = false
+        }
+    }
+
+    fun runAssistantAction(actionKey: String, turn: VaultQaTurn, action: VaultAssistantAction) {
+        if (runningActionKey != null) return
+        runningActionKey = actionKey
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                when (action.type) {
+                    VaultActionType.SAVE_AS_NOTE -> VaultAssistantActions.saveAnswerAsNote(
+                        context = context.applicationContext,
+                        question = turn.question,
+                        answer = turn.answer,
+                        workspaceName = activeWorkspace.name,
+                        customTitle = action.payload.takeIf { it.isNotBlank() }
+                    )
+                    VaultActionType.APPEND_TO_DAILY -> VaultAssistantActions.appendAnswerToDailyNote(
+                        context = context.applicationContext,
+                        question = turn.question,
+                        answer = turn.answer
+                    )
+                    VaultActionType.TAG_CITED_FILES -> {
+                        val tags = action.payload.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+                        VaultAssistantActions.tagCitedFiles(
+                            context = context.applicationContext,
+                            citations = turn.answer.citations,
+                            rawTags = tags
+                        )
+                    }
+                }
+            }
+            runningActionKey = null
+            Toast.makeText(context, outcome.message, Toast.LENGTH_SHORT).show()
+            if (outcome.success && action.type == VaultActionType.SAVE_AS_NOTE && outcome.createdFile != null) {
+                activeNoteFile = outcome.createdFile
+            }
         }
     }
 
@@ -614,7 +732,7 @@ fun VaultSearchHitsSection(
                 )
             }
 
-            if (query.isNotBlank()) {
+            if (query.isNotBlank() && (scopedHits.isNotEmpty() || activeWorkspace.pinnedFolders.isNotEmpty() || activeWorkspace.pinnedFiles.isNotEmpty())) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.inverseSurface,
@@ -644,12 +762,140 @@ fun VaultSearchHitsSection(
                         }
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (isAskingQa) "Thinking…" else "Ask Vault",
+                            text = if (isAskingQa) "Thinking…" else "Ask ${activeWorkspace.name.take(14)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.inverseOnSurface
                         )
                     }
+                }
+            }
+        }
+
+        // AI Workspaces & Saved Chats bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val displayedWorkspaces = workspaces.ifEmpty { listOf(activeWorkspace) }
+            displayedWorkspaces.forEach { ws ->
+                val isSelected = ws.id == activeWorkspace.id
+                Surface(
+                    shape = CircleShape,
+                    color = if (isSelected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            activeWorkspaceId = ws.id
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = ws.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (ws.pinnedFolders.isNotEmpty() || ws.pinnedFiles.isNotEmpty()) {
+                            val pinCount = ws.pinnedFolders.size + ws.pinnedFiles.size
+                            Text(
+                                text = "·$pinCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.78f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        editingWorkspace = activeWorkspace
+                        showWorkspaceEditor = true
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit workspace",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Configure",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        editingWorkspace = null
+                        showWorkspaceEditor = true
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "New workspace",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Workspace",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (workspaceThreads.isNotEmpty()) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showThreadHistory = true }
+                ) {
+                    Text(
+                        text = "Chats (${workspaceThreads.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
         }
@@ -731,22 +977,25 @@ fun VaultSearchHitsSection(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = latestEngine,
+                                text = "${activeWorkspace.name} · $latestEngine",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(
                             onClick = {
                                 qaTurns = emptyList()
+                                activeThreadId = null
                                 followUpInput = ""
                             },
                             modifier = Modifier.size(24.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
-                                contentDescription = "Dismiss answer",
+                                contentDescription = "Close chat",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -777,6 +1026,10 @@ fun VaultSearchHitsSection(
                             ) {
                                 turn.answer.citations.forEach { citation ->
                                     val file = citation.localPath?.let { File(it) }?.takeIf { it.exists() }
+                                    val sectionSuffix = citation.sectionLabel
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { " · $it" }
+                                        .orEmpty()
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -787,13 +1040,11 @@ fun VaultSearchHitsSection(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .clickable(enabled = file != null) {
-                                                if (file != null && isInAppEditableTextFile(file)) {
-                                                    activeNoteFile = file
-                                                }
+                                                if (file != null) openCitationFile(file)
                                             }
                                     ) {
                                         Text(
-                                            text = "[${citation.index}] ${citation.title}",
+                                            text = "[${citation.index}] ${citation.title}$sectionSuffix",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
@@ -801,6 +1052,107 @@ fun VaultSearchHitsSection(
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        // Actionable PKM tool pills for each assistant turn
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val saveKey = "save:$turnIdx"
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = runningActionKey == null) {
+                                        runAssistantAction(
+                                            actionKey = saveKey,
+                                            turn = turn,
+                                            action = VaultAssistantAction(
+                                                type = VaultActionType.SAVE_AS_NOTE,
+                                                label = "Save Note"
+                                            )
+                                        )
+                                    }
+                            ) {
+                                Text(
+                                    text = if (runningActionKey == saveKey) "Saving…" else "Save Note",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            val dailyKey = "daily:$turnIdx"
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = runningActionKey == null) {
+                                        runAssistantAction(
+                                            actionKey = dailyKey,
+                                            turn = turn,
+                                            action = VaultAssistantAction(
+                                                type = VaultActionType.APPEND_TO_DAILY,
+                                                label = "Daily Note"
+                                            )
+                                        )
+                                    }
+                            ) {
+                                Text(
+                                    text = if (runningActionKey == dailyKey) "Adding…" else "Daily Note",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            if (turn.answer.citations.any { !it.localPath.isNullOrBlank() }) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(enabled = runningActionKey == null) {
+                                            tagCitationsTarget = turn.answer.citations
+                                        }
+                                ) {
+                                    Text(
+                                        text = "Tag Sources",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            turn.answer.suggestedActions.forEachIndexed { actionIdx, suggested ->
+                                val key = "ai:$turnIdx:$actionIdx"
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.inverseSurface,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(enabled = runningActionKey == null) {
+                                            runAssistantAction(key, turn, suggested)
+                                        }
+                                ) {
+                                    Text(
+                                        text = if (runningActionKey == key) "Running…" else suggested.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
                                 }
                             }
                         }
@@ -858,30 +1210,7 @@ fun VaultSearchHitsSection(
                     .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = !localPath.isNullOrBlank()) {
                         val file = localPath?.let { File(it) } ?: return@clickable
-                        if (file.exists()) {
-                            if (isInAppEditableTextFile(file)) {
-                                activeNoteFile = file
-                            } else {
-                                runCatching {
-                                    val contentUri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        file
-                                    )
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(contentUri, "*/*")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(intent)
-                                }.onFailure {
-                                    Toast.makeText(
-                                        context,
-                                        "Vault file: ${file.name}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        }
+                        openCitationFile(file)
                     }
             ) {
                 Column(
@@ -934,10 +1263,382 @@ fun VaultSearchHitsSection(
         }
     }
 
+    if (showWorkspaceEditor) {
+        VaultWorkspaceEditorDialog(
+            existing = editingWorkspace,
+            onDismiss = { showWorkspaceEditor = false },
+            onSave = { name, systemPrompt, pinnedFolders ->
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        workspaceStore.saveWorkspace(
+                            id = editingWorkspace?.id,
+                            name = name,
+                            systemPrompt = systemPrompt,
+                            pinnedFolders = pinnedFolders,
+                            pinnedFiles = editingWorkspace?.pinnedFiles.orEmpty()
+                        )
+                    }
+                    workspaces = withContext(Dispatchers.IO) { workspaceStore.listWorkspaces() }
+                    activeWorkspaceId = saved.id
+                    showWorkspaceEditor = false
+                }
+            },
+            onDelete = editingWorkspace?.takeIf { !it.isDefault }?.let { wsToDelete ->
+                {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { workspaceStore.deleteWorkspace(wsToDelete.id) }
+                        workspaces = withContext(Dispatchers.IO) { workspaceStore.listWorkspaces() }
+                        activeWorkspaceId = VaultWorkspace.DEFAULT_WORKSPACE_ID
+                        showWorkspaceEditor = false
+                    }
+                }
+            }
+        )
+    }
+
+    if (showThreadHistory) {
+        VaultChatHistoryDialog(
+            workspaceName = activeWorkspace.name,
+            threads = workspaceThreads,
+            activeThreadId = activeThreadId,
+            onDismiss = { showThreadHistory = false },
+            onSelectThread = { thread ->
+                scope.launch {
+                    val loaded = withContext(Dispatchers.IO) { workspaceStore.loadTurns(thread.id) }
+                    activeThreadId = thread.id
+                    qaTurns = loaded
+                    showThreadHistory = false
+                }
+            },
+            onDeleteThread = { thread ->
+                scope.launch {
+                    withContext(Dispatchers.IO) { workspaceStore.deleteThread(thread.id) }
+                    workspaceThreads = withContext(Dispatchers.IO) { workspaceStore.listThreads(activeWorkspace.id) }
+                    if (activeThreadId == thread.id) {
+                        activeThreadId = null
+                        qaTurns = emptyList()
+                    }
+                }
+            },
+            onNewChat = {
+                activeThreadId = null
+                qaTurns = emptyList()
+                followUpInput = ""
+                showThreadHistory = false
+            }
+        )
+    }
+
+    tagCitationsTarget?.let { citationsToTag ->
+        VaultTagCitedFilesDialog(
+            fileCount = citationsToTag.mapNotNull { it.localPath }.distinct().size,
+            onDismiss = { tagCitationsTarget = null },
+            onApplyTags = { rawInput ->
+                val tags = rawInput.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+                tagCitationsTarget = null
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        VaultAssistantActions.tagCitedFiles(
+                            context = context.applicationContext,
+                            citations = citationsToTag,
+                            rawTags = tags
+                        )
+                    }
+                    Toast.makeText(context, outcome.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
     activeNoteFile?.let { file ->
         InAppMarkdownNoteDialog(
             file = file,
             onDismiss = { activeNoteFile = null }
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VaultWorkspaceEditorDialog(
+    existing: VaultWorkspace?,
+    onDismiss: () -> Unit,
+    onSave: (name: String, systemPrompt: String, pinnedFolders: List<String>) -> Unit,
+    onDelete: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var systemPrompt by remember(existing) { mutableStateOf(existing?.systemPrompt.orEmpty()) }
+    var selectedFolders by remember(existing) { mutableStateOf(existing?.pinnedFolders.orEmpty().toSet()) }
+
+    val availableFolders = remember(context) {
+        buildList {
+            KnowledgeVaultManager.getAllKnowledgeRoots(context).forEach { (dir, isVault) ->
+                if (dir.exists() && dir.isDirectory) {
+                    add(dir.absolutePath to (if (isVault) "Vault Root" else dir.name))
+                    if (isVault) {
+                        dir.listFiles()
+                            ?.filter { it.isDirectory && !UnifiedKnowledgeIndexer.isIgnoredDirectoryName(it.name) }
+                            ?.sortedBy { it.name.lowercase() }
+                            ?.take(12)
+                            ?.forEach { sub -> add(sub.absolutePath to "Vault/${sub.name}") }
+                    }
+                }
+            }
+        }.distinctBy { it.first }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = when {
+                    existing == null -> "New AI Workspace"
+                    existing.isDefault -> "Configure All Vault"
+                    else -> "Edit Workspace"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (existing?.isDefault != true) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Workspace name") },
+                        placeholder = { Text("e.g., Medical Notes, Research") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(
+                    value = systemPrompt,
+                    onValueChange = { systemPrompt = it },
+                    label = { Text("Custom system prompt (optional)") },
+                    placeholder = { Text("e.g., Answer concisely with bullet points and cite exact sections.") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (existing?.isDefault != true && availableFolders.isNotEmpty()) {
+                    Text(
+                        text = "Pinned folders (optional scope)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableFolders.forEach { (path, label) ->
+                            val isSelected = path in selectedFolders
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSelected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        selectedFolders = if (isSelected) selectedFolders - path else selectedFolders + path
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, systemPrompt, selectedFolders.toList()) },
+                enabled = existing?.isDefault == true || name.isNotBlank(),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun VaultChatHistoryDialog(
+    workspaceName: String,
+    threads: List<VaultChatThread>,
+    activeThreadId: String?,
+    onDismiss: () -> Unit,
+    onSelectThread: (VaultChatThread) -> Unit,
+    onDeleteThread: (VaultChatThread) -> Unit,
+    onNewChat: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "$workspaceName Chats",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 340.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (threads.isEmpty()) {
+                    Text(
+                        text = "No saved chats in this workspace yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    threads.forEach { thread ->
+                        val isCurrent = thread.id == activeThreadId
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectThread(thread) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = thread.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${thread.turnCount} ${if (thread.turnCount == 1) "turn" else "turns"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteThread(thread) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Delete,
+                                        contentDescription = "Delete chat",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onNewChat,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            ) {
+                Text("New Chat")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+private fun VaultTagCitedFilesDialog(
+    fileCount: Int,
+    onDismiss: () -> Unit,
+    onApplyTags: (String) -> Unit
+) {
+    var tagsInput by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Tag $fileCount Cited ${if (fileCount == 1) "Source" else "Sources"}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = tagsInput,
+                onValueChange = { tagsInput = it },
+                label = { Text("Tags (comma-separated)") },
+                placeholder = { Text("e.g., high-yield, review") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApplyTags(tagsInput) },
+                enabled = tagsInput.isNotBlank(),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

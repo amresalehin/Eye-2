@@ -106,4 +106,43 @@ class UnifiedKnowledgeAndCompactorTest {
         assertTrue(prompt.formattedPrompt.contains("What about side effects?"))
         assertTrue(prompt.estimatedTokens < 1024)
     }
+
+    @Test
+    fun sectionLabelExtractionAndContextFormatting_supportPassageCitations() {
+        assertEquals("Page 4", VaultGroundedQaEngine.extractSectionLabel("[Page 4]\nRenal physiology notes", 2))
+        assertEquals("Mechanism", VaultGroundedQaEngine.extractSectionLabel("## Mechanism\nBlocks ACE enzyme", 1))
+        assertEquals("Part 3", VaultGroundedQaEngine.extractSectionLabel("Plain continuation passage", 2))
+        assertEquals(null, VaultGroundedQaEngine.extractSectionLabel("Opening paragraph", 0))
+
+        val prompt = ContextCompactor.buildGroundedPrompt(
+            userQuery = "Explain page 4",
+            rankedChunks = listOf(
+                GroundedContextChunk(
+                    sourceUri = "file:///lecture.pdf",
+                    title = "lecture.pdf",
+                    text = "[Page 4] Glomerular filtration rate depends on Starling forces.",
+                    score = 0.94f,
+                    chunkIndex = 3,
+                    sectionLabel = "Page 4"
+                )
+            )
+        )
+        assertTrue(prompt.formattedPrompt.contains("Context 1 (lecture.pdf · Page 4):"))
+    }
+
+    @Test
+    fun parseActionsFromAnswer_extractsDirectivesAndCleansProse() {
+        val raw = "ACE inhibitors reduce efferent arteriolar tone [1].\n" +
+            "[ACTION:SAVE_NOTE|ACE Inhibitors Summary]\n" +
+            "[ACTION:TAG_FILES|pharmacology, cardio]\n" +
+            "[ACTION:DAILY_NOTE]"
+        val (clean, actions) = VaultAssistantActions.parseActionsFromAnswer(raw)
+        assertEquals("ACE inhibitors reduce efferent arteriolar tone [1].", clean)
+        assertEquals(3, actions.size)
+        assertEquals(VaultActionType.SAVE_AS_NOTE, actions[0].type)
+        assertEquals("ACE Inhibitors Summary", actions[0].payload)
+        assertEquals(VaultActionType.TAG_CITED_FILES, actions[1].type)
+        assertEquals("pharmacology,cardio", actions[1].payload)
+        assertEquals(VaultActionType.APPEND_TO_DAILY, actions[2].type)
+    }
 }

@@ -8,20 +8,26 @@ import com.amresalehin.emregallery.ocr.vlm.AiOcrEnricher
 import com.amresalehin.emregallery.ocr.vlm.DeepReadModelManager
 import com.amresalehin.emregallery.ocr.vlm.LlamaCppBridge
 import com.amresalehin.emregallery.ocr.vlm.LocalVlmVisionAnalyzer
+import com.amresalehin.emregallery.semantic.MediaKnowledgeEmbedder
+import com.amresalehin.emregallery.semantic.MediaKnowledgeStore
+import com.amresalehin.emregallery.semantic.SemanticIndexingSettings
 import java.io.File
 
 data class VaultQaCitation(
     val index: Int,
     val title: String,
     val uri: String,
-    val localPath: String?
+    val localPath: String?,
+    val chunkIndex: Int? = null,
+    val sectionLabel: String? = null
 )
 
 data class VaultQaAnswer(
     val answerText: String,
     val citations: List<VaultQaCitation>,
     val engineLabel: String,
-    val isExtractiveFallback: Boolean
+    val isExtractiveFallback: Boolean,
+    val suggestedActions: List<VaultAssistantAction> = emptyList()
 )
 
 data class VaultQaTurn(
@@ -32,25 +38,41 @@ data class VaultQaTurn(
 /**
  * Grounded Q&A engine over matched Vault notes and indexed local documents.
  *
- * Uses [ContextCompactor] to fit ranked chunks and recent conversation turns within the
- * user's configured or RAM-scaled token window, runs on-device generation via [LlamaCppBridge]
- * when a local GGUF model is installed, falls back to the user's configured remote/Ollama
- * endpoint via [CustomAiClient.completeText], and finally falls back cleanly to a cited
- * extractive summary when no LLM is available.
+ * Performs passage-level chunk retrieval from [MediaKnowledgeStore] (with page/section
+ * citations), honors optional [VaultWorkspace] system prompts and pinned folders/files,
+ * uses [ContextCompactor] to fit ranked passages and recent conversation turns within
+ * the RAM-scaled token window, runs on-device generation via [LlamaCppBridge] or remote
+ * Ollama/cloud via [CustomAiClient.completeText], and parses structured PKM action hints.
  */
 object VaultGroundedQaEngine {
 
     private const val MAX_FILE_READ_CHARS = 1600
     private const val DEFAULT_THREADS = 4
+    private const val MAX_CHUNKS_PER_URI = 3
+    private val PAGE_MARKER_REGEX = Regex("""\[Page\s+(\d+)]""", RegexOption.IGNORE_CASE)
+    private val HEADING_REGEX = Regex("""(?:^|\n)#{1,4}\s+([^\n]{2,48})""")
+
+    private const val ACTION_HINT_SUFFIX =
+        "When helpful, you may end with an optional action tag on its own line: " +
+            "[ACTION:SAVE_NOTE|Short Title], [ACTION:DAILY_NOTE], or [ACTION:TAG_FILES|tag1,tag2]."
 
     suspend fun answer(
         context: Context,
         query: String,
         vaultHits: List<UnifiedKnowledgeHit>,
-        conversationHistory: List<Pair<String, String>> = emptyList()
+        conversationHistory: List<Pair<String, String>> = emptyList(),
+        workspace: VaultWorkspace? = null
     ): VaultQaAnswer {
         val cleanQuery = query.trim()
-        if (cleanQuery.isEmpty() || vaultHits.isEmpty()) {
+        val appCtx = context.applicationContext
+
+        val pinnedUris = if (workspace != null) {
+            VaultWorkspaceStore.resolveWorkspacePinnedUris(appCtx, workspace)
+        } else {
+            emptySet()
+        }
+
+        if (cleanQuery.isEmpty() || (vaultHits.isEmpty() && pinnedUris.isEmpty())) {
             return VaultQaAnswer(
                 answerText = "No matching Vault notes found for this query.",
                 citations = emptyList(),
@@ -59,16 +81,21 @@ object VaultGroundedQaEngine {
             )
         }
 
-        val appCtx = context.applicationContext
         val tuning = KnowledgeIndexingSettings.load(appCtx)
-        val rankedChunks = vaultHits.take(tuning.qaMaxSourceChunks).map { hit ->
-            val localPath = KnowledgeUri.extractLocalPath(hit.uri)
-            val richBody = readExcerptForQa(localPath, fallback = hit.snippet)
-            GroundedContextChunk(
-                sourceUri = hit.uri,
-                title = hit.title,
-                text = richBody,
-                score = hit.fusedScore
+        val rankedChunks = buildPassageChunks(
+            appCtx = appCtx,
+            query = cleanQuery,
+            vaultHits = vaultHits,
+            pinnedUris = pinnedUris,
+            maxChunks = tuning.qaMaxSourceChunks
+        )
+
+        if (rankedChunks.isEmpty()) {
+            return VaultQaAnswer(
+                answerText = "No readable excerpts found for this query.",
+                citations = emptyList(),
+                engineLabel = "Vault",
+                isExtractiveFallback = true
             )
         }
 
@@ -98,11 +125,21 @@ object VaultGroundedQaEngine {
                 index = idx + 1,
                 title = chunk.title,
                 uri = chunk.sourceUri,
-                localPath = KnowledgeUri.extractLocalPath(chunk.sourceUri)
+                localPath = KnowledgeUri.extractLocalPath(chunk.sourceUri),
+                chunkIndex = chunk.chunkIndex,
+                sectionLabel = chunk.sectionLabel
             )
         }
 
-        val sysPrompt = tuning.qaSystemPrompt.trim()
+        val baseSysPrompt = workspace?.systemPrompt?.trim()?.takeIf { it.isNotEmpty() }
+            ?: tuning.qaSystemPrompt.trim()
+        val sysPrompt = buildString {
+            if (baseSysPrompt.isNotEmpty()) {
+                appendLine(baseSysPrompt)
+            }
+            append(ACTION_HINT_SUFFIX)
+        }.trim()
+
         val fullPrompt = buildString {
             if (sysPrompt.isNotEmpty()) {
                 appendLine(sysPrompt)
@@ -126,11 +163,13 @@ object VaultGroundedQaEngine {
                     ).trim()
                 }.getOrNull()
                 if (!generated.isNullOrBlank()) {
+                    val (cleanAnswer, actions) = VaultAssistantActions.parseActionsFromAnswer(generated)
                     return VaultQaAnswer(
-                        answerText = generated,
+                        answerText = cleanAnswer.ifBlank { generated },
                         citations = citations,
                         engineLabel = installedModel.shortName,
-                        isExtractiveFallback = false
+                        isExtractiveFallback = false,
+                        suggestedActions = actions
                     )
                 }
             }
@@ -150,11 +189,13 @@ object VaultGroundedQaEngine {
             ).getOrNull()?.trim()
             if (!remoteText.isNullOrBlank()) {
                 val label = remoteConfig.modelId.trim().ifBlank { "Cloud AI" }
+                val (cleanAnswer, actions) = VaultAssistantActions.parseActionsFromAnswer(remoteText)
                 return VaultQaAnswer(
-                    answerText = remoteText,
+                    answerText = cleanAnswer.ifBlank { remoteText },
                     citations = citations,
                     engineLabel = label,
-                    isExtractiveFallback = false
+                    isExtractiveFallback = false,
+                    suggestedActions = actions
                 )
             }
         }
@@ -167,6 +208,130 @@ object VaultGroundedQaEngine {
             engineLabel = "Extractive summary",
             isExtractiveFallback = true
         )
+    }
+
+    /**
+     * Retrieves the highest-scoring individual passages from [MediaKnowledgeStore] for
+     * the candidate URIs (including workspace-pinned files), falling back cleanly to
+     * file-head excerpts for any unindexed or lexical-only hits.
+     */
+    private suspend fun buildPassageChunks(
+        appCtx: Context,
+        query: String,
+        vaultHits: List<UnifiedKnowledgeHit>,
+        pinnedUris: Set<String>,
+        maxChunks: Int
+    ): List<GroundedContextChunk> {
+        val hitByUri = LinkedHashMap<String, UnifiedKnowledgeHit>(vaultHits.size)
+        vaultHits.forEach { hitByUri.putIfAbsent(it.uri, it) }
+
+        val candidateUris = LinkedHashSet<String>()
+        candidateUris.addAll(pinnedUris)
+        vaultHits.forEach { candidateUris.add(it.uri) }
+
+        val result = ArrayList<GroundedContextChunk>()
+        val coveredUris = HashSet<String>()
+
+        // Passage-level semantic chunk retrieval when the text embedder is installed.
+        val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
+        val queryVec = runCatching {
+            MediaKnowledgeEmbedder.embedText(appCtx, query, profile)
+        }.getOrNull()
+
+        if (queryVec != null && queryVec.isNotEmpty() && candidateUris.isNotEmpty()) {
+            val chunkHits = runCatching {
+                MediaKnowledgeStore.getInstance(appCtx).searchSimilarChunks(
+                    queryEmbedding = queryVec,
+                    candidateUris = candidateUris,
+                    minSimilarity = 0.15f,
+                    limit = (maxChunks * 2).coerceAtLeast(6),
+                    maxChunksPerUri = MAX_CHUNKS_PER_URI,
+                    modelId = profile.knowledgeModelId
+                )
+            }.getOrDefault(emptyList())
+
+            for (chunkHit in chunkHits) {
+                if (result.size >= maxChunks) break
+                val title = resolveTitleForUri(chunkHit.mediaUri, hitByUri)
+                val section = extractSectionLabel(chunkHit.chunkText, chunkHit.chunkIndex)
+                val boost = if (chunkHit.mediaUri in pinnedUris) 0.08f else 0f
+                result.add(
+                    GroundedContextChunk(
+                        sourceUri = chunkHit.mediaUri,
+                        title = title,
+                        text = chunkHit.chunkText,
+                        score = chunkHit.similarity + boost,
+                        chunkIndex = chunkHit.chunkIndex,
+                        sectionLabel = section
+                    )
+                )
+                coveredUris.add(chunkHit.mediaUri)
+            }
+        }
+
+        // Fill remaining budget from vaultHits or pinned files not yet covered by chunk vectors.
+        for (hit in vaultHits) {
+            if (result.size >= maxChunks) break
+            if (hit.uri in coveredUris) continue
+            val localPath = KnowledgeUri.extractLocalPath(hit.uri)
+            val richBody = readExcerptForQa(localPath, fallback = hit.snippet)
+            if (richBody.isBlank()) continue
+            result.add(
+                GroundedContextChunk(
+                    sourceUri = hit.uri,
+                    title = hit.title,
+                    text = richBody,
+                    score = hit.fusedScore,
+                    chunkIndex = 0,
+                    sectionLabel = extractSectionLabel(richBody, 0)
+                )
+            )
+            coveredUris.add(hit.uri)
+        }
+
+        for (uri in pinnedUris) {
+            if (result.size >= maxChunks) break
+            if (uri in coveredUris) continue
+            val localPath = KnowledgeUri.extractLocalPath(uri)
+            val richBody = readExcerptForQa(localPath, fallback = "")
+            if (richBody.isBlank()) continue
+            result.add(
+                GroundedContextChunk(
+                    sourceUri = uri,
+                    title = resolveTitleForUri(uri, hitByUri),
+                    text = richBody,
+                    score = 0.50f,
+                    chunkIndex = 0,
+                    sectionLabel = extractSectionLabel(richBody, 0)
+                )
+            )
+            coveredUris.add(uri)
+        }
+
+        return result.sortedByDescending { it.score }.take(maxChunks)
+    }
+
+    internal fun extractSectionLabel(chunkText: String, chunkIndex: Int): String? {
+        PAGE_MARKER_REGEX.find(chunkText)?.let { match ->
+            return "Page ${match.groupValues[1]}"
+        }
+        HEADING_REGEX.find(chunkText)?.let { match ->
+            val heading = match.groupValues[1].trim()
+            if (heading.isNotEmpty()) return heading.take(24)
+        }
+        return if (chunkIndex > 0) "Part ${chunkIndex + 1}" else null
+    }
+
+    private fun resolveTitleForUri(
+        uri: String,
+        hitByUri: Map<String, UnifiedKnowledgeHit>
+    ): String {
+        hitByUri[uri]?.title?.takeIf { it.isNotBlank() }?.let { return it }
+        val localPath = KnowledgeUri.extractLocalPath(uri)
+        if (!localPath.isNullOrBlank()) {
+            return File(localPath).name.ifBlank { uri }
+        }
+        return uri
     }
 
     private fun readExcerptForQa(localPath: String?, fallback: String): String {
@@ -194,7 +359,11 @@ object VaultGroundedQaEngine {
                 .trim()
                 .take(220)
                 .let { if (chunk.text.length > 220) "$it…" else it }
-            "[${idx + 1}] ${chunk.title}: $preview"
+            val sectionSuffix = chunk.sectionLabel
+                ?.takeIf { it.isNotBlank() }
+                ?.let { " · $it" }
+                .orEmpty()
+            "[${idx + 1}] ${chunk.title}$sectionSuffix: $preview"
         }.joinToString("\n\n")
     }
 }
