@@ -61,9 +61,9 @@ object MlKitOcr {
     ): List<OcrLanguageResult> {
         val selectedLanguages = MlKitLanguage.resolveSelection(languageCodes)
         var tempBitmap: Bitmap? = null
-        val inputImage = try {
+        val fallbackInputImage = try {
             val decoded = runCatching {
-                FaceImageDecoder.decodeOrientedImage(context, uri, maxDimension = 2200)
+                FaceImageDecoder.decodeOrientedImage(context, uri, maxDimension = 2200, exactScale = true)
             }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 runCatching { android.util.Log.w("MlKitOcr", "Bounded decode fallback: ${error.message}", error) }
@@ -71,7 +71,7 @@ object MlKitOcr {
             }
             if (decoded != null) {
                 tempBitmap = decoded.bitmap
-                InputImage.fromBitmap(decoded.bitmap, 0)
+                null
             } else {
                 InputImage.fromFilePath(context, uri)
             }
@@ -88,7 +88,22 @@ object MlKitOcr {
             ) }
         }
         return try {
-            recognizeImageResults(inputImage, selectedLanguages)
+            val decodedBmp = tempBitmap
+            if (decodedBmp != null) {
+                recognizeBitmapWithOrientationFallback(decodedBmp, 0, selectedLanguages)
+            } else if (fallbackInputImage != null) {
+                recognizeImageResults(fallbackInputImage, selectedLanguages)
+            } else {
+                selectedLanguages.map { lang ->
+                    OcrLanguageResult(
+                        languageCode = lang.code,
+                        languageName = lang.title,
+                        engine = "google_mlkit",
+                        status = OcrResultStatus.FAILED,
+                        errorMessage = "Could not decode image."
+                    )
+                }
+            }
         } finally {
             tempBitmap?.recycle()
         }
@@ -100,7 +115,78 @@ object MlKitOcr {
         languageCodes: Collection<String> = listOf("latin")
     ): List<OcrLanguageResult> {
         val selectedLanguages = MlKitLanguage.resolveSelection(languageCodes)
-        return recognizeImageResults(InputImage.fromBitmap(bitmap, rotationDegrees), selectedLanguages)
+        return recognizeBitmapWithOrientationFallback(bitmap, rotationDegrees, selectedLanguages)
+    }
+
+    /**
+     * Fast orientation probe used by Deep Read VLM to rotate sideways/upside-down documents
+     * upright once before running expensive VLM inference. Returns 0, 90, 180, or 270.
+     */
+    internal fun detectBestRotationDegrees(bitmap: Bitmap): Int {
+        val latinOnly = listOf(MlKitLanguage.LATIN)
+        val baseResults = recognizeImageResults(InputImage.fromBitmap(bitmap, 0), latinOnly, timeoutSeconds = 4L)
+        if (baseResults.all { it.status == OcrResultStatus.FAILED }) return 0
+        val likelySideways = OcrOrientationHelper.isLikelySideways(bitmap)
+        if (!OcrOrientationHelper.needsOrientationFallback(baseResults, likelySideways)) {
+            return 0
+        }
+        val baseScore = OcrOrientationHelper.scoreOrientationResults(baseResults)
+        var bestDegrees = 0
+        var bestScore = baseScore
+        for (candidateDeg in OcrOrientationHelper.prioritizeCandidateRotations(likelySideways)) {
+            val candidateResults = recognizeImageResults(
+                InputImage.fromBitmap(bitmap, candidateDeg),
+                latinOnly,
+                timeoutSeconds = 4L
+            )
+            val candidateScore = OcrOrientationHelper.scoreOrientationResults(candidateResults)
+            if (candidateScore > bestScore && OcrOrientationHelper.isBetterOrientation(candidateScore, baseScore)) {
+                bestScore = candidateScore
+                bestDegrees = candidateDeg
+                if (candidateScore >= OcrOrientationHelper.STRONG_ORIENTATION_SCORE) break
+            }
+        }
+        return bestDegrees
+    }
+
+    private fun recognizeBitmapWithOrientationFallback(
+        bitmap: Bitmap,
+        baseRotationDegrees: Int,
+        languages: List<MlKitLanguage>
+    ): List<OcrLanguageResult> {
+        val normalizedBase = OcrOrientationHelper.normalizeQuarterTurn(baseRotationDegrees)
+        val baseResults = if (normalizedBase == 0) {
+            recognizeWithAdaptiveTiling(bitmap, languages)
+        } else {
+            recognizeImageResults(InputImage.fromBitmap(bitmap, normalizedBase), languages)
+        }
+        val likelySideways = OcrOrientationHelper.isLikelySideways(bitmap)
+        if (!OcrOrientationHelper.needsOrientationFallback(baseResults, likelySideways)) {
+            return baseResults
+        }
+
+        val baseScore = OcrOrientationHelper.scoreOrientationResults(baseResults)
+        var bestResults = baseResults
+        var bestScore = baseScore
+        var bestExtraDegrees = 0
+
+        for (extraDeg in OcrOrientationHelper.prioritizeCandidateRotations(likelySideways)) {
+            val totalRotation = (normalizedBase + extraDeg) % 360
+            val candidateResults = recognizeImageResults(InputImage.fromBitmap(bitmap, totalRotation), languages)
+            val candidateScore = OcrOrientationHelper.scoreOrientationResults(candidateResults)
+            if (candidateScore > bestScore && OcrOrientationHelper.isBetterOrientation(candidateScore, baseScore)) {
+                bestScore = candidateScore
+                bestResults = candidateResults
+                bestExtraDegrees = extraDeg
+                if (candidateScore >= OcrOrientationHelper.STRONG_ORIENTATION_SCORE) break
+            }
+        }
+
+        return if (bestExtraDegrees != 0) {
+            OcrOrientationHelper.unrotateResults(bestResults, bestExtraDegrees)
+        } else {
+            bestResults
+        }
     }
 
     /** Compatibility accessor for older consumers. New indexing and viewer UI use records. */
@@ -109,13 +195,78 @@ object MlKitOcr {
         uri: Uri,
         languageCodes: Collection<String> = listOf("latin")
     ): String =
-        recognizeResults(context, uri, languageCodes)
-            .filter { it.status == OcrResultStatus.SUCCESS && it.text.isNotBlank() }
-            .joinToString("\n\n") { it.text }
+        OcrMultilingualMerger.mergeMultilingualResults(recognizeResults(context, uri, languageCodes))
+            ?.takeIf { it.hasText }
+            ?.text
+            .orEmpty()
+
+    private fun recognizeWithAdaptiveTiling(
+        bitmap: Bitmap,
+        languages: List<MlKitLanguage>
+    ): List<OcrLanguageResult> {
+        val fullPass = recognizeImageResults(InputImage.fromBitmap(bitmap, 0), languages)
+        val longSide = maxOf(bitmap.width, bitmap.height)
+        val shortSide = minOf(bitmap.width, bitmap.height).coerceAtLeast(1)
+        // Only run extra tiles on extreme-aspect-ratio long screenshots or ultra-wide banners.
+        if (longSide.toFloat() / shortSide.toFloat() < 2.2f) return fullPass
+
+        val tiles = OcrOrientationHelper.computeAdaptiveTiles(
+            width = bitmap.width,
+            height = bitmap.height,
+            minTriggerSide = 1400,
+            maxTileSide = 1280,
+            overlapRatio = 0.16f,
+            maxTiles = 6
+        )
+        if (tiles.isEmpty()) return fullPass
+
+        val boxesByLang = LinkedHashMap<String, MutableList<OcrTextBox>>()
+        for (res in fullPass) {
+            boxesByLang.getOrPut(res.languageCode) { ArrayList() }.addAll(res.boxes)
+        }
+
+        for (tile in tiles) {
+            if (tile.width < 32 || tile.height < 32) continue
+            val crop = runCatching {
+                Bitmap.createBitmap(bitmap, tile.left, tile.top, tile.width, tile.height)
+            }.getOrNull() ?: continue
+            val tileRes = try {
+                recognizeImageResults(InputImage.fromBitmap(crop, 0), languages)
+            } finally {
+                if (crop !== bitmap && !crop.isRecycled) crop.recycle()
+            }
+            for (res in tileRes) {
+                if (res.status != OcrResultStatus.SUCCESS) continue
+                val targetList = boxesByLang.getOrPut(res.languageCode) { ArrayList() }
+                for (box in res.boxes) {
+                    val mappedPts = OcrOrientationHelper.mapTilePolygonToFull(
+                        box.points, tile, bitmap.width, bitmap.height
+                    )
+                    targetList.add(box.copy(points = mappedPts))
+                }
+            }
+        }
+
+        return fullPass.map { res ->
+            val mergedBoxes = OcrOrientationHelper.deduplicateTileBoxes(boxesByLang[res.languageCode].orEmpty())
+            val mergedText = mergedBoxes.joinToString("
+") { it.text }.trim()
+            if (mergedBoxes.isEmpty()) {
+                res
+            } else {
+                res.copy(
+                    status = OcrResultStatus.SUCCESS,
+                    text = mergedText,
+                    boxes = mergedBoxes
+                )
+            }
+        }
+    }
 
     private fun recognizeImageResults(
         inputImage: InputImage,
-        languages: List<MlKitLanguage>
+        languages: List<MlKitLanguage>,
+        timeoutSeconds: Long = 45L
     ): List<OcrLanguageResult> {
         val uprightWidth = if (inputImage.rotationDegrees == 90 || inputImage.rotationDegrees == 270) {
             inputImage.height
@@ -130,10 +281,10 @@ object MlKitOcr {
         val readLock = recognizerRwLock.readLock()
         readLock.lock()
         return try {
-            languages.map { language ->
+            val rawResults = languages.map { language ->
                 try {
                     val recognizer = getRecognizer(language)
-                    val result = Tasks.await(recognizer.process(inputImage), 45, TimeUnit.SECONDS)
+                    val result = Tasks.await(recognizer.process(inputImage), timeoutSeconds, TimeUnit.SECONDS)
                     val text = result.text.trim()
                     val boxes = extractLineBoxes(result, uprightWidth, uprightHeight)
                     OcrLanguageResult(
@@ -158,6 +309,11 @@ object MlKitOcr {
                         errorMessage = error.localizedMessage ?: error.message ?: "ML Kit recognition failed."
                     )
                 }
+            }
+            if (languages.size > 1) {
+                OcrMultilingualMerger.deduplicateCompetingResults(rawResults)
+            } else {
+                rawResults
             }
         } finally {
             readLock.unlock()

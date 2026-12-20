@@ -19,24 +19,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderCopy
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +64,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.NumberFormat
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 
 private data class VaultIndexingSnapshot(
     val totalFiles: Int = 0,
@@ -96,7 +90,6 @@ fun KnowledgeVaultIndexingCard(
     var refreshTick by remember { mutableIntStateOf(0) }
     var isIndexing by remember { mutableStateOf(false) }
     var isCleaning by remember { mutableStateOf(false) }
-    var showActionMenu by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf(VaultIndexingSnapshot()) }
@@ -278,7 +271,7 @@ fun KnowledgeVaultIndexingCard(
                             }
                             isCompleted -> {
                                 Icon(
-                                    imageVector = Icons.Default.Refresh,
+                                    imageVector = Icons.Outlined.Refresh,
                                     contentDescription = "Rerun",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(15.dp)
@@ -294,7 +287,7 @@ fun KnowledgeVaultIndexingCard(
                             }
                             else -> {
                                 Icon(
-                                    imageVector = Icons.Default.PlayArrow,
+                                    imageVector = Icons.Outlined.PlayArrow,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(15.dp)
@@ -318,66 +311,12 @@ fun KnowledgeVaultIndexingCard(
 
                 Spacer(Modifier.width(4.dp))
 
-                // 3-dot overflow menu matching sibling cards
-                Box {
-                    IconButton(
-                        onClick = { showActionMenu = true },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("knowledge_more_actions_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "More Knowledge options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showActionMenu,
-                        onDismissRequest = { showActionMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Change Vault folder") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Edit, contentDescription = null)
-                            },
-                            onClick = {
-                                showActionMenu = false
-                                showFolderPicker = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Add local folder") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Add, contentDescription = null)
-                            },
-                            onClick = {
-                                showActionMenu = false
-                                showAddFolderDialog = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Clean orphan sidecars") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
-                            },
-                            enabled = !isCleaning,
-                            onClick = {
-                                showActionMenu = false
-                                triggerCleanSidecars()
-                            }
-                        )
-                    }
-                }
-
                 IconButton(
                     onClick = { expanded = !expanded },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
                         contentDescription = if (expanded) "Collapse" else "Expand",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
@@ -573,23 +512,30 @@ fun KnowledgeVaultIndexingCard(
                         }
                     }
 
-                    Button(
-                        onClick = { showAddFolderDialog = true },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.inverseSurface,
-                            contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                    IndexingCardActionButtonGrid(
+                        actions = listOf(
+                            IndexingCardAction(
+                                label = "Add Folder",
+                                leadingIcon = Icons.Outlined.Add,
+                                onClick = { showAddFolderDialog = true },
+                                testTag = "knowledge_action_add_folder"
+                            ),
+                            IndexingCardAction(
+                                label = "Vault Folder",
+                                leadingIcon = Icons.Outlined.Edit,
+                                onClick = { showFolderPicker = true },
+                                testTag = "knowledge_action_change_vault"
+                            ),
+                            IndexingCardAction(
+                                label = "Clean Sidecars",
+                                leadingIcon = Icons.Outlined.DeleteOutline,
+                                enabled = !isCleaning,
+                                isDestructive = true,
+                                onClick = { triggerCleanSidecars() },
+                                testTag = "knowledge_action_clean_sidecars"
+                            )
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Folder")
-                    }
+                    )
                 }
             }
         }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,8 +102,7 @@ class ViewerDetailsState(
             )
         }
     val selectedOcrResult: OcrLanguageResult?
-        get() = selectedOcrResults.lastOrNull { it.hasText }
-            ?: selectedOcrResults.lastOrNull()
+        get() = com.amresalehin.emregallery.ocr.OcrMultilingualMerger.mergeMultilingualResults(selectedOcrResults)
     val ocrText: String
         get() = selectedOcrResult?.text.orEmpty()
     var ocrError by mutableStateOf<String?>(null)
@@ -516,9 +516,10 @@ fun ViewerDetailsDrawer(
     }
 
     val startScan: (Boolean) -> Unit = { lowThreshold ->
+        val retryGroupingOnlyPreflight = groupingError != null || groupingRequired
         if (singleScanJob?.isActive == true || item.isVideo || FaceProcessingCoordinator.isBusy(context)) {
             // mutex: active scan or busy
-        } else if (!isModelInstalled) {
+        } else if (!isModelInstalled && !retryGroupingOnlyPreflight) {
             // missing dependencies
         } else {
             lastScanError = null
@@ -635,15 +636,47 @@ fun ViewerDetailsDrawer(
                 engineName = factory.displayName,
                 engineId = selectedDrawerEngineId
             )
+            detectedFaces.isNotEmpty() -> ViewerFaceUiState(
+                state = ViewerFaceState.COMPLETED_FACES_FOUND,
+                faces = detectedFaces,
+                progressPhase = if (groupingRequired) "$detectedCount faces found · waiting to be grouped" else null,
+                engineName = factory.displayName,
+                engineId = selectedDrawerEngineId,
+                isModelInstalled = isModelInstalled
+            )
             mediaIndexInfo?.let { it.status == "done" && it.faceCount == 0 } == true && detectedFaces.isEmpty() -> ViewerFaceUiState(
                 state = ViewerFaceState.COMPLETED_NO_FACES,
                 engineName = factory.displayName,
-                engineId = selectedDrawerEngineId
+                engineId = selectedDrawerEngineId,
+                isModelInstalled = isModelInstalled
+            )
+            groupingError != null -> ViewerFaceUiState(
+                state = ViewerFaceState.FAILED,
+                errorMessage = "Grouping failed: $groupingError",
+                engineName = factory.displayName,
+                engineId = selectedDrawerEngineId,
+                groupingFailure = true,
+                isModelInstalled = isModelInstalled
+            )
+            groupingRequired && detectedCount > 0 -> ViewerFaceUiState(
+                state = ViewerFaceState.WAITING_FOR_GROUPING,
+                progressPhase = "$detectedCount faces found · waiting to be grouped",
+                engineName = factory.displayName,
+                engineId = selectedDrawerEngineId,
+                isModelInstalled = isModelInstalled
+            )
+            detectedCount > 0 -> ViewerFaceUiState(
+                state = ViewerFaceState.GROUPING_INCOMPLETE,
+                progressPhase = "$detectedCount faces found · waiting for a person group",
+                engineName = factory.displayName,
+                engineId = selectedDrawerEngineId,
+                isModelInstalled = isModelInstalled
             )
             !isModelInstalled -> ViewerFaceUiState(
                 state = ViewerFaceState.MODEL_MISSING,
                 engineName = factory.displayName,
-                engineId = selectedDrawerEngineId
+                engineId = selectedDrawerEngineId,
+                isModelInstalled = false
             )
             isLoadingIndexInfo -> ViewerFaceUiState(
                 state = ViewerFaceState.NOT_INDEXED,
@@ -659,32 +692,6 @@ fun ViewerDetailsDrawer(
             mediaIndexInfo?.status == "failed" -> ViewerFaceUiState(
                 state = ViewerFaceState.FAILED,
                 errorMessage = mediaIndexInfo?.errorMessage ?: "Face scan failed for this photo",
-                engineName = factory.displayName,
-                engineId = selectedDrawerEngineId
-            )
-            groupingError != null -> ViewerFaceUiState(
-                state = ViewerFaceState.FAILED,
-                errorMessage = "Grouping failed: $groupingError",
-                engineName = factory.displayName,
-                engineId = selectedDrawerEngineId,
-                groupingFailure = true
-            )
-            detectedFaces.isNotEmpty() -> ViewerFaceUiState(
-                state = ViewerFaceState.COMPLETED_FACES_FOUND,
-                faces = detectedFaces,
-                progressPhase = if (groupingRequired) "$detectedCount faces found · waiting to be grouped" else null,
-                engineName = factory.displayName,
-                engineId = selectedDrawerEngineId
-            )
-            groupingRequired && detectedCount > 0 -> ViewerFaceUiState(
-                state = ViewerFaceState.WAITING_FOR_GROUPING,
-                progressPhase = "$detectedCount faces found · waiting to be grouped",
-                engineName = factory.displayName,
-                engineId = selectedDrawerEngineId
-            )
-            detectedCount > 0 -> ViewerFaceUiState(
-                state = ViewerFaceState.GROUPING_INCOMPLETE,
-                progressPhase = "$detectedCount faces found · waiting for a person group",
                 engineName = factory.displayName,
                 engineId = selectedDrawerEngineId
             )
@@ -1034,7 +1041,7 @@ fun ViewerDetailsDrawer(
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Remove face from this person")
                     }

@@ -41,6 +41,19 @@ import com.amresalehin.emregallery.data.*
 import com.amresalehin.emregallery.face.FaceRecognitionSettings
 import java.text.SimpleDateFormat
 import java.util.*
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
 
 /**
  * Search components use the same Material 3 semantic color roles as every other
@@ -122,7 +135,7 @@ fun SearchBarCapsule(
                     .testTag("search_back_button")
             ) {
                 Icon(
-                    imageVector = Icons.Default.ArrowBack,
+                    imageVector = Icons.Outlined.ArrowBack,
                     contentDescription = "Back",
                     tint = textColor,
                     modifier = Modifier.size(20.dp)
@@ -131,7 +144,7 @@ fun SearchBarCapsule(
 
             // Search Icon
             Icon(
-                imageVector = Icons.Default.Search,
+                imageVector = Icons.Outlined.Search,
                 contentDescription = null,
                 tint = secondaryText,
                 modifier = Modifier
@@ -191,7 +204,7 @@ fun SearchBarCapsule(
                         .testTag("search_clear_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
+                        imageVector = Icons.Outlined.Close,
                         contentDescription = "Clear search",
                         tint = secondaryText,
                         modifier = Modifier.size(18.dp)
@@ -209,7 +222,7 @@ fun SearchBarCapsule(
                     .testTag("search_view_options_button")
             ) {
                 Icon(
-                    imageVector = Icons.Default.Tune,
+                    imageVector = Icons.Outlined.Tune,
                     contentDescription = "Search options",
                     tint = textColor,
                     modifier = Modifier.size(20.dp)
@@ -333,7 +346,7 @@ fun SearchFilterChipsRow(
                     filterState.copy(favoritesOnly = !isFavSelected)
                 )
             },
-            icon = if (isFavSelected) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+            icon = if (isFavSelected) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
             contentDescription = "Favourites",
             showLabel = false,
             testTag = "filter_pill_favourites",
@@ -356,7 +369,7 @@ fun SearchFilterChipsRow(
                     )
                 )
             },
-            icon = Icons.Default.LocationOn,
+            icon = Icons.Outlined.LocationOn,
             contentDescription = "With Location",
             showLabel = false,
             testTag = "filter_pill_gps",
@@ -448,7 +461,7 @@ fun SearchFilterChipsRow(
                     )
                 )
             },
-            icon = Icons.Default.Face,
+            icon = Icons.Outlined.Face,
             contentDescription = "Face",
             showLabel = false,
             testTag = "filter_pill_face",
@@ -529,7 +542,7 @@ fun SearchFilterChipsRow(
                     onRequestCustomDatePicker()
                 }
             },
-            icon = Icons.Default.DateRange,
+            icon = Icons.Outlined.DateRange,
             contentDescription = "Date range",
             showLabel = isTimeSelected,
             testTag = "filter_pill_date",
@@ -584,9 +597,9 @@ fun SearchFilterChipsRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val icon = when (chip.kind) {
-                        ChipKind.ALBUM -> Icons.Default.PhotoAlbum
-                        ChipKind.PERSON -> Icons.Default.Person
-                        ChipKind.PLACE -> Icons.Default.Place
+                        ChipKind.ALBUM -> Icons.Outlined.PhotoAlbum
+                        ChipKind.PERSON -> Icons.Outlined.Person
+                        ChipKind.PLACE -> Icons.Outlined.Place
                         ChipKind.TAG -> Icons.Default.Tag
                     }
                     Icon(
@@ -677,7 +690,7 @@ fun SearchFilterPill(
                     )
                     if (isSelected) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = Icons.Outlined.Close,
                             contentDescription = "Clear $label filter",
                             modifier = Modifier.size(13.dp),
                             tint = textColor.copy(alpha = 0.7f)
@@ -824,14 +837,14 @@ fun SearchSuggestionRow(
                     Box(contentAlignment = Alignment.Center) {
                         val icon = when (suggestion.type) {
                             SuggestionType.RECENT -> Icons.Default.History
-                            SuggestionType.PERSON -> Icons.Default.Person
-                            SuggestionType.PLACE -> Icons.Default.Place
-                            SuggestionType.ALBUM -> Icons.Default.PhotoAlbum
+                            SuggestionType.PERSON -> Icons.Outlined.Person
+                            SuggestionType.PLACE -> Icons.Outlined.Place
+                            SuggestionType.ALBUM -> Icons.Outlined.PhotoAlbum
                             SuggestionType.FILE -> Icons.Default.Image
                             SuggestionType.TAG -> Icons.Default.Tag
                             SuggestionType.DOCUMENT -> Icons.Default.Description
                             SuggestionType.AI_MEDIA -> Icons.Outlined.AutoAwesome
-                            SuggestionType.OPERATOR -> Icons.Default.Tune
+                            SuggestionType.OPERATOR -> Icons.Outlined.Tune
                         }
                         Icon(icon, contentDescription = null, tint = secondaryText, modifier = Modifier.size(20.dp))
                     }
@@ -921,7 +934,7 @@ fun SearchDateGroupHeader(
             maxLines = 1
         )
         Icon(
-            imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
             contentDescription = if (isExpanded) "Collapse group" else "Expand group",
             tint = secondaryText,
             modifier = Modifier.size(20.dp)

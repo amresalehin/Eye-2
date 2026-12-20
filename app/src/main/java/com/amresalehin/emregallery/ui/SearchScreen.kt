@@ -74,6 +74,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.*
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Search
 
 internal fun shouldExitSearchToOriginOnBack(
     returnToOriginOnActiveFilter: Boolean,
@@ -1047,7 +1054,7 @@ private fun DiscoveryContent(
                                                     "cat_docs" -> Icons.Default.Description
                                                     "cat_ai" -> Icons.Outlined.AutoAwesome
                                                     "cat_favs" -> Icons.Default.Favorite
-                                                    else -> Icons.Default.Folder
+                                                    else -> Icons.Outlined.Folder
                                                 }
                                                 Icon(catIcon, null, modifier = Modifier.size(16.dp), tint = textColor)
                                                 Text(
@@ -1196,7 +1203,7 @@ private fun DiscoveryContent(
                                         border = BorderStroke(1.dp, dividerCol)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Person, null, tint = secondaryText, modifier = Modifier.size(28.dp))
+                                            Icon(Icons.Outlined.Person, null, tint = secondaryText, modifier = Modifier.size(28.dp))
                                         }
                                     }
                                 }
@@ -1274,7 +1281,7 @@ private fun DiscoveryContent(
                                                 .background(dividerCol.copy(alpha = 0.5f)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Default.Place, null, tint = secondaryText)
+                                            Icon(Icons.Outlined.Place, null, tint = secondaryText)
                                         }
                                     }
                                     Column(Modifier.padding(8.dp)) {
@@ -1351,7 +1358,7 @@ private fun DiscoveryContent(
                                                 .background(dividerCol.copy(alpha = 0.5f)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Default.PhotoAlbum, null, tint = secondaryText)
+                                            Icon(Icons.Outlined.PhotoAlbum, null, tint = secondaryText)
                                         }
                                     }
                                     Column(Modifier.padding(8.dp)) {
@@ -1428,7 +1435,7 @@ private fun DiscoveryContent(
                                                 .background(dividerCol.copy(alpha = 0.5f)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Default.Folder, null, tint = secondaryText)
+                                            Icon(Icons.Outlined.Folder, null, tint = secondaryText)
                                         }
                                     }
                                     Column(Modifier.padding(8.dp)) {
@@ -1544,7 +1551,7 @@ private fun TypingLiveSuggestionsContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Search,
+                        imageVector = Icons.Outlined.Search,
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
                         tint = textColor
@@ -2104,7 +2111,7 @@ private fun SubmittedResultsContent(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) {
                 Icon(
-                    imageVector = Icons.Default.KeyboardArrowUp,
+                    imageVector = Icons.Outlined.KeyboardArrowUp,
                     contentDescription = "Back to top"
                 )
             }
@@ -2230,7 +2237,7 @@ private fun CompactMediaListRow(
 
             if (item.isVideo) {
                 Icon(
-                    imageVector = Icons.Default.PlayArrow,
+                    imageVector = Icons.Outlined.PlayArrow,
                     contentDescription = "Video",
                     modifier = Modifier.size(20.dp),
                     tint = secondaryText

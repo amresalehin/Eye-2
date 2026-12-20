@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.MediaStore
 import com.amresalehin.emregallery.face.FaceImageDecoder
 import com.amresalehin.emregallery.ocr.OcrLanguageResult
+import com.amresalehin.emregallery.ocr.OcrOrientationHelper
 import com.amresalehin.emregallery.ocr.OcrResultStatus
 import java.io.File
 import kotlin.math.roundToInt
@@ -26,6 +27,7 @@ object DeepReadOcrEngine {
     const val ENGINE_ID = "deep_read_vlm"
     const val LANGUAGE_CODE = "markdown"
     private const val MAX_VLM_IMAGE_DIMENSION = 1920
+    private const val MAX_VLM_LONG_SCREENSHOT_DIMENSION = 2240
     private const val DEFAULT_MAX_TOKENS = 0 // 0 = use full remaining model context
     private const val DEFAULT_THREADS = 4
 
@@ -135,10 +137,11 @@ object DeepReadOcrEngine {
         val prompt = DeepReadModelManager.resolveOcrPrompt(context, model)
         var tempImage: File? = null
         var ownedScaled: Bitmap? = null
+        var ownedRotated: Bitmap? = null
 
         try {
             val longest = maxOf(bitmap.width, bitmap.height)
-            val workingBitmap = if (longest > MAX_VLM_IMAGE_DIMENSION && longest > 0) {
+            val scaledBitmap = if (longest > MAX_VLM_IMAGE_DIMENSION && longest > 0) {
                 val scale = MAX_VLM_IMAGE_DIMENSION.toFloat() / longest.toFloat()
                 val targetW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
                 val targetH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
@@ -147,6 +150,18 @@ object DeepReadOcrEngine {
                 }
             } else {
                 bitmap
+            }
+            val uprightRotation = if (backend === LlamaCppBridge && LlamaCppBridge.customBackend == null) {
+                OcrOrientationHelper.detectUprightRotationDegreesForVlm(scaledBitmap)
+            } else {
+                0
+            }
+            val workingBitmap = if (uprightRotation != 0) {
+                OcrOrientationHelper.rotateClockwise(scaledBitmap, uprightRotation).also {
+                    if (it !== scaledBitmap) ownedRotated = it
+                }
+            } else {
+                scaledBitmap
             }
 
             val markdown = if (backend === LlamaCppBridge && LlamaCppBridge.customBackend == null) {
@@ -198,6 +213,7 @@ object DeepReadOcrEngine {
                 modelId = model.id
             )
         } finally {
+            ownedRotated?.let { rotated -> if (!rotated.isRecycled) rotated.recycle() }
             ownedScaled?.let { scaled -> if (!scaled.isRecycled) scaled.recycle() }
             tempImage?.let { file -> runCatching { file.delete() } }
         }
@@ -237,8 +253,14 @@ object DeepReadOcrEngine {
                     val w = info.size.width
                     val h = info.size.height
                     val longest = maxOf(w, h)
-                    if (longest > maxDimension && longest > 0) {
-                        val scale = maxDimension.toFloat() / longest.toFloat()
+                    val shortest = minOf(w, h).coerceAtLeast(1)
+                    val effectiveMax = if (longest.toFloat() / shortest.toFloat() >= 2.2f) {
+                        maxOf(maxDimension, MAX_VLM_LONG_SCREENSHOT_DIMENSION)
+                    } else {
+                        maxDimension
+                    }
+                    if (longest > effectiveMax && longest > 0) {
+                        val scale = effectiveMax.toFloat() / longest.toFloat()
                         val targetW = (w * scale).roundToInt().coerceAtLeast(1)
                         val targetH = (h * scale).roundToInt().coerceAtLeast(1)
                         decoder.setTargetSize(targetW, targetH)

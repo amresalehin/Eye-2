@@ -16,20 +16,22 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,13 +39,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.NumberFormat
 import kotlin.math.roundToInt
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Settings
 
 @Composable
 private fun VisionIcon(
@@ -123,7 +122,6 @@ fun AiIndexingCard(
     val isPaused = aiState.isRunning && aiState.isPaused
     val isCompleted = aiState.hasApiKey && aiTotalPhotos > 0 && aiState.processed >= aiTotalPhotos
 
-    var showActionMenu by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -172,7 +170,7 @@ fun AiIndexingCard(
                             .testTag("ai_stop_button")
                     ) {
                         Icon(
-                            Icons.Default.Close,
+                            Icons.Outlined.Close,
                             contentDescription = "Cancel",
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp)
@@ -250,7 +248,7 @@ fun AiIndexingCard(
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
-                                        Icons.Default.Pause,
+                                        Icons.Outlined.Pause,
                                         contentDescription = "Pause",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp)
@@ -258,7 +256,7 @@ fun AiIndexingCard(
                                 }
                                 isPaused -> {
                                     Icon(
-                                        Icons.Default.PlayArrow,
+                                        Icons.Outlined.PlayArrow,
                                         contentDescription = "Resume",
                                         tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(15.dp)
@@ -274,7 +272,7 @@ fun AiIndexingCard(
                                 }
                                 aiState.failedCount > 0 -> {
                                     Icon(
-                                        Icons.Default.Refresh,
+                                        Icons.Outlined.Refresh,
                                         contentDescription = "Retry failed",
                                         tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(15.dp)
@@ -290,7 +288,7 @@ fun AiIndexingCard(
                                 }
                                 isCompleted -> {
                                     Icon(
-                                        Icons.Default.Refresh,
+                                        Icons.Outlined.Refresh,
                                         contentDescription = "Rerun",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(15.dp)
@@ -306,7 +304,7 @@ fun AiIndexingCard(
                                 }
                                 else -> {
                                     Icon(
-                                        Icons.Default.PlayArrow,
+                                        Icons.Outlined.PlayArrow,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(15.dp)
@@ -328,78 +326,12 @@ fun AiIndexingCard(
 
                 Spacer(Modifier.width(4.dp))
 
-                Box {
-                    IconButton(
-                        onClick = { showActionMenu = true },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("ai_more_actions_button")
-                    ) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = "More Vision options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showActionMenu,
-                        onDismissRequest = { showActionMenu = false }
-                    ) {
-                        if (aiState.isRunning) {
-                            DropdownMenuItem(
-                                text = { Text("Stop Indexing") },
-                                onClick = {
-                                    showActionMenu = false
-                                    onStopAi()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(if (aiState.isAllFolders) "Re-analyze All Photos" else "Re-analyze Selected Folders") },
-                            enabled = aiState.hasApiKey && aiTotalPhotos > 0,
-                            onClick = {
-                                showActionMenu = false
-                                onReindexAi()
-                            }
-                        )
-                        if (aiState.failedCount > 0) {
-                            DropdownMenuItem(
-                                text = { Text("Retry Failed (${aiState.failedCount})") },
-                                enabled = !aiState.isRunning,
-                                onClick = {
-                                    showActionMenu = false
-                                    onRetryFailedAi()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Clear AI Cache") },
-                            enabled = !aiState.isRunning,
-                            onClick = {
-                                showActionMenu = false
-                                onClearCache()
-                            }
-                        )
-                        if (onOpenAiSettings != null) {
-                            DropdownMenuItem(
-                                text = { Text("AI & Model Settings") },
-                                onClick = {
-                                    showActionMenu = false
-                                    onOpenAiSettings()
-                                }
-                            )
-                        }
-                    }
-                }
-
                 IconButton(
                     onClick = { expanded = !expanded },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
                         contentDescription = if (expanded) "Collapse" else "Expand",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
@@ -717,6 +649,62 @@ fun AiIndexingCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                IndexingCardActionButtonGrid(
+                    actions = buildList {
+                        if (aiState.isRunning) {
+                            add(
+                                IndexingCardAction(
+                                    label = "Stop",
+                                    leadingIcon = Icons.Default.Stop,
+                                    isDestructive = true,
+                                    onClick = onStopAi,
+                                    testTag = "ai_action_stop"
+                                )
+                            )
+                        }
+                        add(
+                            IndexingCardAction(
+                                label = "Re-analyze",
+                                leadingIcon = Icons.Outlined.Refresh,
+                                enabled = aiState.hasApiKey && aiTotalPhotos > 0,
+                                onClick = onReindexAi,
+                                testTag = "ai_action_reindex"
+                            )
+                        )
+                        if (aiState.failedCount > 0) {
+                            add(
+                                IndexingCardAction(
+                                    label = "Retry (${aiState.failedCount})",
+                                    leadingIcon = Icons.Outlined.Refresh,
+                                    enabled = !aiState.isRunning,
+                                    onClick = onRetryFailedAi,
+                                    testTag = "ai_action_retry_failed"
+                                )
+                            )
+                        }
+                        add(
+                            IndexingCardAction(
+                                label = "Clear Cache",
+                                leadingIcon = Icons.Outlined.DeleteOutline,
+                                enabled = !aiState.isRunning,
+                                isDestructive = true,
+                                onClick = onClearCache,
+                                testTag = "ai_action_clear_cache"
+                            )
+                        )
+                        if (onOpenAiSettings != null) {
+                            add(
+                                IndexingCardAction(
+                                    label = "Settings",
+                                    leadingIcon = Icons.Outlined.Settings,
+                                    onClick = onOpenAiSettings,
+                                    testTag = "ai_action_settings"
+                                )
+                            )
+                        }
+                    }
+                )
             }
             }
         }

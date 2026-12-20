@@ -4,25 +4,25 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,13 +31,10 @@ import androidx.compose.ui.unit.sp
 import com.amresalehin.emregallery.semantic.SemanticModelProfile
 import java.text.NumberFormat
 import kotlin.math.roundToInt
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.DeleteOutline
 
 @Composable
 private fun SemanticSearchIcon(
@@ -68,7 +65,7 @@ private fun SemanticSearchIcon(
             drawLine(tint, androidx.compose.ui.geometry.Offset(w, h), androidx.compose.ui.geometry.Offset(w, h - cornerLength), strokeWidth)
         }
         Icon(
-            imageVector = Icons.Default.Search,
+            imageVector = Icons.Outlined.Search,
             contentDescription = null,
             modifier = Modifier.size(14.dp),
             tint = tint
@@ -129,7 +126,6 @@ fun SemanticIndexingCard(
     val isCompleted = semanticState.isModelInstalled && scopedTotal > 0 && semanticState.processed >= scopedTotal
     val isActive = isRunning || isDownloading
 
-    var showActionMenu by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -180,7 +176,7 @@ fun SemanticIndexingCard(
                             .testTag("semantic_stop_button")
                     ) {
                         Icon(
-                            Icons.Default.Close,
+                            Icons.Outlined.Close,
                             contentDescription = "Cancel",
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp)
@@ -244,7 +240,7 @@ fun SemanticIndexingCard(
                                 !semanticState.isModelInstalled -> {
                                     Icon(
                                         Icons.Default.Download,
-                                        contentDescription = null,
+                                        contentDescription = "Download semantic model",
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(14.dp)
                                     )
@@ -273,7 +269,7 @@ fun SemanticIndexingCard(
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
-                                        Icons.Default.Pause,
+                                        Icons.Outlined.Pause,
                                         contentDescription = "Pause",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp)
@@ -281,7 +277,7 @@ fun SemanticIndexingCard(
                                 }
                                 isPaused -> {
                                     Icon(
-                                        Icons.Default.PlayArrow,
+                                        Icons.Outlined.PlayArrow,
                                         contentDescription = "Resume",
                                         tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(15.dp)
@@ -297,7 +293,7 @@ fun SemanticIndexingCard(
                                 }
                                 isCompleted -> {
                                     Icon(
-                                        Icons.Default.Refresh,
+                                        Icons.Outlined.Refresh,
                                         contentDescription = "Rerun",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(15.dp)
@@ -313,7 +309,7 @@ fun SemanticIndexingCard(
                                 }
                                 else -> {
                                     Icon(
-                                        Icons.Default.PlayArrow,
+                                        Icons.Outlined.PlayArrow,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(15.dp)
@@ -335,71 +331,12 @@ fun SemanticIndexingCard(
 
                 Spacer(Modifier.width(4.dp))
 
-                Box {
-                    IconButton(
-                        onClick = { showActionMenu = true },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("semantic_more_actions_button")
-                    ) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = "More Search options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showActionMenu,
-                        onDismissRequest = { showActionMenu = false }
-                    ) {
-                        if (semanticState.isRunning || isDownloading) {
-                            DropdownMenuItem(
-                                text = { Text(if (isDownloading) "Cancel Download" else "Stop Indexing") },
-                                onClick = {
-                                    showActionMenu = false
-                                    onStopSemantic()
-                                }
-                            )
-                        }
-                        if (semanticState.isModelInstalled) {
-                            DropdownMenuItem(
-                                text = { Text(if (semanticState.isAllFolders) "Re-index All Media" else "Re-index Selected Folders") },
-                                enabled = scopedTotal > 0 && !isDownloading,
-                                onClick = {
-                                    showActionMenu = false
-                                    onReindexSemantic()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Clear Embeddings") },
-                            enabled = !semanticState.isRunning && !isDownloading,
-                            onClick = {
-                                showActionMenu = false
-                                onClearEmbeddings()
-                            }
-                        )
-                        if (semanticState.isModelInstalled) {
-                            DropdownMenuItem(
-                                text = { Text("Delete Models") },
-                                enabled = !semanticState.isRunning && !isDownloading,
-                                onClick = {
-                                    showActionMenu = false
-                                    onDeleteModel()
-                                }
-                            )
-                        }
-                    }
-                }
-
                 IconButton(
                     onClick = { expanded = !expanded },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
                         contentDescription = if (expanded) "Collapse" else "Expand",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
@@ -519,13 +456,15 @@ fun SemanticIndexingCard(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
                     ) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .fillMaxSize()
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val canSwitchModel = !semanticState.isRunning && !isDownloading
@@ -584,6 +523,66 @@ fun SemanticIndexingCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                IndexingCardActionButtonGrid(
+                    actions = buildList {
+                        if (semanticState.isRunning || isDownloading) {
+                            add(
+                                IndexingCardAction(
+                                    label = if (isDownloading) "Cancel" else "Stop",
+                                    leadingIcon = if (isDownloading) Icons.Outlined.Close else Icons.Default.Stop,
+                                    isDestructive = true,
+                                    onClick = onStopSemantic,
+                                    testTag = "semantic_action_stop"
+                                )
+                            )
+                        }
+                        if (!semanticState.isModelInstalled && !isDownloading) {
+                            add(
+                                IndexingCardAction(
+                                    label = "Download",
+                                    leadingIcon = Icons.Default.Download,
+                                    iconContentDescription = "Download semantic model",
+                                    onClick = onDownloadModel,
+                                    testTag = "semantic_action_download"
+                                )
+                            )
+                        }
+                        if (semanticState.isModelInstalled) {
+                            add(
+                                IndexingCardAction(
+                                    label = "Re-index",
+                                    leadingIcon = Icons.Outlined.Refresh,
+                                    enabled = scopedTotal > 0 && !isDownloading,
+                                    onClick = onReindexSemantic,
+                                    testTag = "semantic_action_reindex"
+                                )
+                            )
+                        }
+                        add(
+                            IndexingCardAction(
+                                label = "Clear Data",
+                                leadingIcon = Icons.Outlined.DeleteOutline,
+                                enabled = !semanticState.isRunning && !isDownloading,
+                                isDestructive = true,
+                                onClick = onClearEmbeddings,
+                                testTag = "semantic_action_clear"
+                            )
+                        )
+                        if (semanticState.isModelInstalled) {
+                            add(
+                                IndexingCardAction(
+                                    label = "Delete Model",
+                                    leadingIcon = Icons.Outlined.DeleteForever,
+                                    enabled = !semanticState.isRunning && !isDownloading,
+                                    isDestructive = true,
+                                    onClick = onDeleteModel,
+                                    testTag = "semantic_action_delete_models"
+                                )
+                            )
+                        }
+                    }
+                )
             }
             }
         }
@@ -642,15 +641,11 @@ private fun SemanticModelPill(
     val activeText = MaterialTheme.colorScheme.inverseOnSurface
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isActive) activeBg else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            1.dp,
-            if (isActive) activeBg else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        ),
+        shape = RoundedCornerShape(20.dp),
+        color = if (isActive) activeBg else Color.Transparent,
         modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(20.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag)
     ) {
@@ -661,8 +656,8 @@ private fun SemanticModelPill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 13.sp,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isActive) activeText else MaterialTheme.colorScheme.onSurface
                 ),
                 maxLines = 1,

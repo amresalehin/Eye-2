@@ -2,16 +2,13 @@ package com.amresalehin.emregallery.ocr
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.net.Uri
-import androidx.exifinterface.media.ExifInterface
 import com.amresalehin.emregallery.data.MediaItem
 import com.amresalehin.emregallery.data.ModelDownloadHttpClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
-import java.io.InputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -511,51 +508,201 @@ object TesseractOcr {
         } else {
             null
         }
-        val workingBitmap = ownedCopy ?: bitmap
+        val rawWorking = ownedCopy ?: bitmap
+        // Upscale small low-res images so fine-print characters meet Tesseract's optimal cap height.
+        val longestRaw = maxOf(rawWorking.width, rawWorking.height)
+        val upscaledCopy = if (longestRaw in 64..899) {
+            runCatching {
+                Bitmap.createScaledBitmap(rawWorking, rawWorking.width * 2, rawWorking.height * 2, true)
+            }.getOrNull()
+        } else {
+            null
+        }
+        val workingBitmap = upscaledCopy ?: rawWorking
         return try {
-            validCodes.map { code ->
-                var engine: TessBaseAPI? = null
-                try {
-                    val dataFile = File(tessdataDir, "$code.traineddata")
-                    if (!dataFile.isFile || dataFile.length() < 1024) {
-                        copyBundledTrainedData(context, code, model, dataFile)
-                    }
-                    val candidate = TessBaseAPI()
-                    engine = candidate
-                    val initialized = candidate.init(baseDir.absolutePath, code, TessBaseAPI.OEM_LSTM_ONLY)
-                    if (!initialized) {
-                        runCatching { dataFile.delete() }
-                        error("Tesseract could not initialize the $code model.")
-                    }
-                    candidate.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
-                    candidate.setImage(workingBitmap)
-                    val text = candidate.getUTF8Text().orEmpty().trim()
-                    val boxes = extractTesseractLineBoxes(candidate, workingBitmap.width, workingBitmap.height)
-                    OcrLanguageResult(
-                        languageCode = code,
-                        languageName = supportedLanguages.entries.firstOrNull { it.value == code }?.key ?: code,
-                        engine = "tesseract",
-                        status = if (text.isBlank()) OcrResultStatus.EMPTY else OcrResultStatus.SUCCESS,
-                        text = text,
-                        modelId = model.id,
-                        boxes = boxes
-                    )
-                } catch (error: Exception) {
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    OcrLanguageResult(
-                        languageCode = code,
-                        languageName = supportedLanguages.entries.firstOrNull { it.value == code }?.key ?: code,
-                        engine = "tesseract",
-                        status = OcrResultStatus.FAILED,
-                        errorMessage = error.localizedMessage ?: error.message ?: "Tesseract recognition failed.",
-                        modelId = model.id
+            val baseResults = runSingleOrientationPass(
+                context = context,
+                workingBitmap = workingBitmap,
+                validCodes = validCodes,
+                baseDir = baseDir,
+                tessdataDir = tessdataDir,
+                model = model
+            )
+            val likelySideways = OcrOrientationHelper.isLikelySideways(workingBitmap)
+            if (!OcrOrientationHelper.needsOrientationFallback(baseResults, likelySideways)) {
+                return baseResults
+            }
+
+            val baseScore = OcrOrientationHelper.scoreOrientationResults(baseResults)
+            var bestResults = baseResults
+            var bestScore = baseScore
+            var bestDegrees = 0
+
+            for (deg in OcrOrientationHelper.prioritizeCandidateRotations(likelySideways)) {
+                val rotated = OcrOrientationHelper.rotateClockwise(workingBitmap, deg)
+                val candidateResults = try {
+                    runSingleOrientationPass(
+                        context = context,
+                        workingBitmap = rotated,
+                        validCodes = validCodes,
+                        baseDir = baseDir,
+                        tessdataDir = tessdataDir,
+                        model = model
                     )
                 } finally {
-                    engine?.recycle()
+                    if (rotated !== workingBitmap && !rotated.isRecycled) rotated.recycle()
+                }
+                val candidateScore = OcrOrientationHelper.scoreOrientationResults(candidateResults)
+                if (candidateScore > bestScore && OcrOrientationHelper.isBetterOrientation(candidateScore, baseScore)) {
+                    bestScore = candidateScore
+                    bestResults = candidateResults
+                    bestDegrees = deg
+                    if (candidateScore >= OcrOrientationHelper.STRONG_ORIENTATION_SCORE) break
                 }
             }
+
+            if (bestDegrees != 0) {
+                OcrOrientationHelper.unrotateResults(bestResults, bestDegrees)
+            } else {
+                bestResults
+            }
         } finally {
+            if (upscaledCopy != null && upscaledCopy !== rawWorking && !upscaledCopy.isRecycled) upscaledCopy.recycle()
             ownedCopy?.recycle()
+        }
+    }
+
+    private fun runSingleOrientationPass(
+        context: Context,
+        workingBitmap: Bitmap,
+        validCodes: List<String>,
+        baseDir: File,
+        tessdataDir: File,
+        model: TesseractModel
+    ): List<OcrLanguageResult> {
+        // When 2+ languages are selected, run Tesseract's native joint multi-language LSTM
+        // mode ("eng+ben+hin") in a single pass so mixed-script lines are decoded accurately
+        // instead of forcing each single-language LSTM over foreign scripts.
+        if (validCodes.size > 1) {
+            val jointResult = runJointMultilingualPass(
+                context = context,
+                workingBitmap = workingBitmap,
+                validCodes = validCodes,
+                baseDir = baseDir,
+                tessdataDir = tessdataDir,
+                model = model
+            )
+            if (jointResult != null) {
+                return jointResult
+            }
+        }
+
+        val sequentialResults = validCodes.map { code ->
+            var engine: TessBaseAPI? = null
+            try {
+                val dataFile = File(tessdataDir, "$code.traineddata")
+                if (!dataFile.isFile || dataFile.length() < 1024) {
+                    copyBundledTrainedData(context, code, model, dataFile)
+                }
+                val candidate = TessBaseAPI()
+                engine = candidate
+                val initialized = candidate.init(baseDir.absolutePath, code, TessBaseAPI.OEM_LSTM_ONLY)
+                if (!initialized) {
+                    runCatching { dataFile.delete() }
+                    error("Tesseract could not initialize the $code model.")
+                }
+                candidate.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
+                candidate.setImage(workingBitmap)
+                val text = candidate.getUTF8Text().orEmpty().trim()
+                val boxes = extractTesseractLineBoxes(candidate, workingBitmap.width, workingBitmap.height)
+                OcrLanguageResult(
+                    languageCode = code,
+                    languageName = supportedLanguages.entries.firstOrNull { it.value == code }?.key ?: code,
+                    engine = "tesseract",
+                    status = if (text.isBlank()) OcrResultStatus.EMPTY else OcrResultStatus.SUCCESS,
+                    text = text,
+                    modelId = model.id,
+                    boxes = boxes
+                )
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                OcrLanguageResult(
+                    languageCode = code,
+                    languageName = supportedLanguages.entries.firstOrNull { it.value == code }?.key ?: code,
+                    engine = "tesseract",
+                    status = OcrResultStatus.FAILED,
+                    errorMessage = error.localizedMessage ?: error.message ?: "Tesseract recognition failed.",
+                    modelId = model.id
+                )
+            } finally {
+                engine?.recycle()
+            }
+        }
+        return if (validCodes.size > 1) {
+            OcrMultilingualMerger.deduplicateCompetingResults(sequentialResults)
+        } else {
+            sequentialResults
+        }
+    }
+
+    private fun runJointMultilingualPass(
+        context: Context,
+        workingBitmap: Bitmap,
+        validCodes: List<String>,
+        baseDir: File,
+        tessdataDir: File,
+        model: TesseractModel
+    ): List<OcrLanguageResult>? {
+        // Prepare all selected traineddata files; if any fails to download/copy, fall back
+        // to per-language execution so working languages still succeed independently.
+        for (code in validCodes) {
+            val dataFile = File(tessdataDir, "$code.traineddata")
+            if (!dataFile.isFile || dataFile.length() < 1024) {
+                try {
+                    copyBundledTrainedData(context, code, model, dataFile)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    return null
+                }
+            }
+        }
+
+        val combinedSpec = validCodes.joinToString("+")
+        var engine: TessBaseAPI? = null
+        return try {
+            val candidate = TessBaseAPI()
+            engine = candidate
+            val initialized = candidate.init(baseDir.absolutePath, combinedSpec, TessBaseAPI.OEM_LSTM_ONLY)
+            if (!initialized) {
+                return null
+            }
+            candidate.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
+            candidate.setImage(workingBitmap)
+            val fullText = candidate.getUTF8Text().orEmpty().trim()
+            val boxes = extractTesseractLineBoxes(candidate, workingBitmap.width, workingBitmap.height)
+            val partitioned = OcrMultilingualMerger.partitionJointBoxesByLanguage(
+                boxes = boxes,
+                languageCodes = validCodes,
+                fullTextFallback = fullText
+            )
+            validCodes.map { code ->
+                val (langText, langBoxes) = partitioned[code] ?: ("" to emptyList())
+                OcrLanguageResult(
+                    languageCode = code,
+                    languageName = supportedLanguages.entries.firstOrNull { it.value == code }?.key ?: code,
+                    engine = "tesseract",
+                    status = if (langText.isBlank()) OcrResultStatus.EMPTY else OcrResultStatus.SUCCESS,
+                    text = langText,
+                    modelId = model.id,
+                    boxes = langBoxes
+                )
+            }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            runCatching { android.util.Log.w("TesseractOcr", "Joint multilingual init ($combinedSpec) failed, falling back: ${error.message}", error) }
+            null
+        } finally {
+            engine?.recycle()
         }
     }
 
@@ -566,9 +713,10 @@ object TesseractOcr {
         languageCodes: List<String>,
         model: TesseractModel = TesseractModel.FAST
     ): String =
-        recognizeResults(context, uri, languageCodes, model)
-            .filter { it.status == OcrResultStatus.SUCCESS && it.text.isNotBlank() }
-            .joinToString("\n\n") { it.text }
+        OcrMultilingualMerger.mergeMultilingualResults(recognizeResults(context, uri, languageCodes, model))
+            ?.takeIf { it.hasText }
+            ?.text
+            .orEmpty()
 
     private fun extractTesseractLineBoxes(
         api: TessBaseAPI,
@@ -740,7 +888,7 @@ object TesseractOcr {
     }
 
     private fun decodeBitmap(context: Context, uri: Uri): Bitmap {
-        val decoded = com.amresalehin.emregallery.face.FaceImageDecoder.decodeOrientedImage(context, uri, maxDimension = 2200)
+        val decoded = com.amresalehin.emregallery.face.FaceImageDecoder.decodeOrientedImage(context, uri, maxDimension = 2200, exactScale = true)
             ?: error("Could not decode image at URI: $uri. Check the file permissions and format.")
         val orientedBitmap = decoded.bitmap
 

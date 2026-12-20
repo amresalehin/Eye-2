@@ -77,6 +77,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.Warning
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -1093,7 +1107,7 @@ fun FilesScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            Icons.Default.Warning,
+                            Icons.Outlined.Warning,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -1400,8 +1414,8 @@ fun FilesScreen(
                                     }
                                 }
                                 onShowMessage(
-                                    if (added) "Added '${entry.name}' to Knowledge Index"
-                                    else "Removed '${entry.name}' from Knowledge Index"
+                                    if (added) "Added "${entry.name}" to Knowledge Index"
+                                    else "Removed "${entry.name}" from Knowledge Index"
                                 )
                             }
                         },
@@ -1666,7 +1680,7 @@ fun FilesScreen(
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.testTag("files_create_fab")
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Create new")
+                    Icon(Icons.Outlined.Add, contentDescription = "Create new")
                 }
                 DropdownMenu(
                     expanded = showNewMenu,
@@ -1691,7 +1705,7 @@ fun FilesScreen(
                     if (!isCurrentSaf) {
                         DropdownMenuItem(
                             text = { Text("New Vault Note") },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                             onClick = {
                                 showNewMenu = false
                                 showNewVaultNoteDialog = true
@@ -2419,7 +2433,7 @@ private fun FilesDeleteActionDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                Icons.Default.DeleteOutline,
+                Icons.Outlined.DeleteOutline,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error
             )
@@ -2712,7 +2726,7 @@ private fun FilesRootDashboard(
                     CollectionTile(
                         title = "Bin",
                         count = if (trashCount > 0) "$trashCount ${if (trashCount == 1) "item" else "items"}" else "Empty",
-                        icon = Icons.Default.DeleteOutline,
+                        icon = Icons.Outlined.DeleteOutline,
                         iconTint = MaterialTheme.colorScheme.onSurface,
                         iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
                         onClick = onOpenTrash,
@@ -2826,7 +2840,7 @@ private fun FilesRootDashboard(
                 Triple(FileCategory.IMAGES, Icons.Default.Image, "Photos & graphics"),
                 Triple(FileCategory.VIDEOS, Icons.Default.Videocam, "Clips & movies"),
                 Triple(FileCategory.AUDIO, Icons.Default.Audiotrack, "Music & voice"),
-                Triple(FileCategory.ARCHIVES, Icons.Default.Archive, "ZIP & TAR"),
+                Triple(FileCategory.ARCHIVES, Icons.Outlined.Archive, "ZIP & TAR"),
                 Triple(FileCategory.APKS, Icons.Default.Apps, "Installers"),
                 Triple(FileCategory.LARGE_FILES, Icons.Default.Storage, "Over 50 MB")
             )
@@ -2961,7 +2975,7 @@ private fun FileItemOptionsMenu(
                 )
                 DropdownMenuItem(
                     text = { Text("Inspect as Hex") },
-                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
                     onClick = { onDismiss(); onAction(SingleFileAction.INSPECT_HEX) }
                 )
             }
@@ -2969,7 +2983,7 @@ private fun FileItemOptionsMenu(
         if (!isSaf) {
             DropdownMenuItem(
                 text = { Text("Rename") },
-                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                 onClick = { onDismiss(); onAction(SingleFileAction.RENAME) }
             )
             DropdownMenuItem(
@@ -2984,13 +2998,13 @@ private fun FileItemOptionsMenu(
             )
             DropdownMenuItem(
                 text = { Text("Compress to ZIP") },
-                leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
                 onClick = { onDismiss(); onAction(SingleFileAction.COMPRESS) }
             )
             if (isExtractableArchive) {
                 DropdownMenuItem(
                     text = { Text("Extract here") },
-                    leadingIcon = { Icon(Icons.Default.Unarchive, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Outlined.Unarchive, contentDescription = null) },
                     onClick = { onDismiss(); onAction(SingleFileAction.EXTRACT) }
                 )
             }
@@ -2999,7 +3013,7 @@ private fun FileItemOptionsMenu(
                     text = { Text(if (isEncrypted) "Decrypt (.emreenc)" else "Encrypt (AES-256)") },
                     leadingIcon = {
                         Icon(
-                            if (isEncrypted) Icons.Default.LockOpen else Icons.Default.Lock,
+                            if (isEncrypted) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
                             contentDescription = null
                         )
                     },
@@ -3007,7 +3021,7 @@ private fun FileItemOptionsMenu(
                 )
                 DropdownMenuItem(
                     text = { Text("Share") },
-                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
                     onClick = { onDismiss(); onAction(SingleFileAction.SHARE) }
                 )
             } else {
@@ -3032,20 +3046,20 @@ private fun FileItemOptionsMenu(
             if (!entry.isDirectory) {
                 DropdownMenuItem(
                     text = { Text("Tags & Note") },
-                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                     onClick = { onDismiss(); onAction(SingleFileAction.TAGS_AND_NOTE) }
                 )
             }
             DropdownMenuItem(
                 text = { Text("Properties & Hashes") },
-                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
                 onClick = { onDismiss(); onAction(SingleFileAction.PROPERTIES) }
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         DropdownMenuItem(
             text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             onClick = { onDismiss(); onAction(SingleFileAction.DELETE) }
         )
     }
@@ -3218,7 +3232,7 @@ private fun FileListRow(
                         modifier = Modifier.size(if (compact) 28.dp else 36.dp)
                     ) {
                         Icon(
-                            Icons.Default.MoreVert,
+                            Icons.Outlined.MoreVert,
                             contentDescription = "File options",
                             modifier = Modifier.size(if (compact) 18.dp else 20.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3342,7 +3356,7 @@ private fun FileGridCard(
                                 modifier = Modifier.size(if (gridColumns == 4) 24.dp else 28.dp)
                             ) {
                                 Icon(
-                                    Icons.Default.MoreVert,
+                                    Icons.Outlined.MoreVert,
                                     contentDescription = "File options",
                                     modifier = Modifier.size(if (gridColumns == 4) 15.dp else 18.dp),
                                     tint = if (isMedia) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
@@ -3490,7 +3504,7 @@ private fun FileGridThumbnail(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.PlayArrow,
+                            imageVector = Icons.Outlined.PlayArrow,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(iconSize)
@@ -3603,7 +3617,7 @@ private fun FileLeadingThumbnail(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.PlayArrow,
+                            imageVector = Icons.Outlined.PlayArrow,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(badgeSize * 0.64f)
@@ -3754,7 +3768,7 @@ internal fun resolveFileTypeIcon(
     isAudio: Boolean = false,
     isTextEditable: Boolean = false
 ): ImageVector {
-    if (isDir) return Icons.Default.Folder
+    if (isDir) return Icons.Outlined.Folder
     val ext = extension
         .ifBlank { name.substringAfterLast('.', "") }
         .lowercase(Locale.ROOT)
@@ -3807,7 +3821,7 @@ internal fun resolveFileTypeIcon(
             Icons.Default.Key
 
         // Config & settings
-        ext in setOf("ini", "cfg", "conf", "env", "properties", "toml", "yaml", "yml", "gradle") -> Icons.Default.Tune
+        ext in setOf("ini", "cfg", "conf", "env", "properties", "toml", "yaml", "yml", "gradle") -> Icons.Outlined.Tune
 
         // Source code & structured data
         ext in setOf(
@@ -3822,7 +3836,7 @@ internal fun resolveFileTypeIcon(
             Icons.Default.Apps
 
         // Archives
-        ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "tgz", "lz4") -> Icons.Default.Archive
+        ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "tgz", "lz4") -> Icons.Outlined.Archive
 
         // Plain text
         isTextEditable || ext in setOf("txt", "log", "me", "nfo", "readme") || mime.startsWith("text/") ->

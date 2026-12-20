@@ -102,7 +102,8 @@ data class ViewerFaceUiState(
     val errorMessage: String? = null,
     val engineName: String = "",
     val engineId: String = "",
-    val groupingFailure: Boolean = false
+    val groupingFailure: Boolean = false,
+    val isModelInstalled: Boolean = true
 )
 
 internal fun viewerOverlayShadowColor(contentColor: Color, alpha: Float): Color =
@@ -469,7 +470,7 @@ fun ViewerFaceContainer(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Face,
+                        imageVector = Icons.Outlined.Face,
                         contentDescription = null,
                         modifier = Modifier.size(14.dp),
                         tint = MaterialTheme.colorScheme.primary
@@ -529,18 +530,52 @@ fun ViewerFaceContainer(
                     Text(
                         text = faceUiState.progressPhase ?: "Faces found · waiting to be grouped",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (!faceUiState.isModelInstalled) {
+                        IconButton(
+                            onClick = onInstallModel,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("install_model_icon_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Download face model",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
             }
         }
         ViewerFaceState.GROUPING_INCOMPLETE -> {
             DetailCard(modifier = modifier) {
-                Text(
-                    text = faceUiState.progressPhase ?: "Faces found, waiting for a person group.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = faceUiState.progressPhase ?: "Faces found, waiting for a person group.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!faceUiState.isModelInstalled) {
+                        IconButton(
+                            onClick = onInstallModel,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("install_model_icon_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Download face model",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
         }
         ViewerFaceState.COMPLETED_FACES_FOUND -> {
@@ -570,6 +605,25 @@ fun ViewerFaceContainer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (!faceUiState.isModelInstalled) {
+                    TextButton(
+                        onClick = onInstallModel,
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("install_model_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download face model",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Download ${faceUiState.engineName.ifBlank { "face" }} model",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             }
         }
         ViewerFaceState.COMPLETED_NO_FACES -> {
@@ -581,21 +635,38 @@ fun ViewerFaceContainer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = onRescanLowThreshold,
-                            enabled = !isBusy,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.testTag("rescan_low_threshold_button")
-                        ) {
-                            Text("Low-threshold scan", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(
-                            onClick = onRescanPhoto,
-                            enabled = !isBusy,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.testTag("rescan_photo_button")
-                        ) {
-                            Text("Re-scan", style = MaterialTheme.typography.labelMedium)
+                        if (!faceUiState.isModelInstalled) {
+                            TextButton(
+                                onClick = onInstallModel,
+                                enabled = !isBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("install_model_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Download face model",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Download model", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            TextButton(
+                                onClick = onRescanLowThreshold,
+                                enabled = !isBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("rescan_low_threshold_button")
+                            ) {
+                                Text("Low-threshold scan", style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = onRescanPhoto,
+                                enabled = !isBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("rescan_photo_button")
+                            ) {
+                                Text("Re-scan", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
@@ -610,7 +681,7 @@ fun ViewerFaceContainer(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Download,
-                        contentDescription = null,
+                        contentDescription = "Download face model",
                         modifier = Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -891,7 +962,7 @@ fun OverviewTabContent(
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = Icons.Outlined.Add,
                             contentDescription = "Add to album",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -920,7 +991,7 @@ fun OverviewTabContent(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        Icons.Default.PhotoAlbum,
+                                        Icons.Outlined.PhotoAlbum,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -947,7 +1018,7 @@ fun OverviewTabContent(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(6.dp))
                             Text("Add to album", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                         }
@@ -975,7 +1046,7 @@ fun OverviewTabContent(
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = Icons.Outlined.Add,
                             contentDescription = "Add tag",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -1020,7 +1091,7 @@ fun OverviewTabContent(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(6.dp))
                             Text("Add tag", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                         }
@@ -1071,7 +1142,7 @@ fun OverviewTabContent(
                                         .testTag("rescan_photo_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Refresh,
+                                        imageVector = Icons.Outlined.Refresh,
                                         contentDescription = "Re-scan photo",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
@@ -1117,7 +1188,7 @@ fun OverviewTabContent(
                                             modifier = Modifier.widthIn(max = 132.dp)
                                         )
                                         Icon(
-                                            imageVector = Icons.Default.ArrowDropDown,
+                                            imageVector = Icons.Outlined.ArrowDropDown,
                                             contentDescription = "Switch face model",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(18.dp)
@@ -1132,7 +1203,7 @@ fun OverviewTabContent(
                                         text = { Text("Buffalo-L") },
                                         enabled = !isBusy,
                                         trailingIcon = if (selectedEngineId == BuffaloLFaceEngine.ENGINE_ID) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                            { Icon(Icons.Outlined.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                                         } else null,
                                         onClick = {
                                             modelMenuExpanded = false
@@ -1145,7 +1216,7 @@ fun OverviewTabContent(
                                         text = { Text("YOLO5Face + MobileFaceNet") },
                                         enabled = !isBusy,
                                         trailingIcon = if (selectedEngineId == EnteFaceConstants.ENGINE_ID) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                            { Icon(Icons.Outlined.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                                         } else null,
                                         onClick = {
                                             modelMenuExpanded = false
@@ -1195,7 +1266,7 @@ fun OverviewTabContent(
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Edit,
+                                imageVector = Icons.Outlined.Edit,
                                 contentDescription = "Edit location",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
@@ -1217,7 +1288,7 @@ fun OverviewTabContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Default.LocationOn,
+                                    Icons.Outlined.LocationOn,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp)
@@ -1328,7 +1399,7 @@ fun OverviewTabContent(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Icon(
-                            imageVector = if (metadataExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            imageVector = if (metadataExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
                             contentDescription = "Toggle metadata",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             modifier = Modifier.size(22.dp)
@@ -1450,7 +1521,7 @@ fun FaceCropThumbnail(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.Person,
+                            imageVector = Icons.Outlined.Person,
                             contentDescription = contentDescription,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(24.dp)
@@ -1585,9 +1656,9 @@ private fun ExtractedTextCard(
                                 )
                                 Icon(
                                     imageVector = if (isExpanded) {
-                                        Icons.Default.KeyboardArrowUp
+                                        Icons.Outlined.KeyboardArrowUp
                                     } else {
-                                        Icons.Default.KeyboardArrowDown
+                                        Icons.Outlined.KeyboardArrowDown
                                     },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
@@ -1761,7 +1832,7 @@ fun ActionsTabContent(
                                     enabled = !isBusy,
                                     modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Re-scan")
                                 }
@@ -1915,12 +1986,12 @@ fun ActionsTabContent(
                                 strokeWidth = 2.dp
                             )
                             detailsState.selectedOcrResults.isNotEmpty() -> Icon(
-                                Icons.Default.Refresh,
+                                Icons.Outlined.Refresh,
                                 contentDescription = "Re-run OCR",
                                 modifier = Modifier.size(18.dp)
                             )
                             else -> Icon(
-                                Icons.Default.PlayArrow,
+                                Icons.Outlined.PlayArrow,
                                 contentDescription = "Run OCR",
                                 modifier = Modifier.size(19.dp)
                             )
@@ -2211,12 +2282,37 @@ fun ActionsTabContent(
                     )
                 }
 
-                detailsState.selectedOcrResults.forEach { result ->
-                    ExtractedTextCard(
-                        result = result,
-                        onCopy = { detailsState.copyOcrText(result) },
+                val successfulSelected = detailsState.selectedOcrResults.filter { it.hasText }
+                val mergedSelected = detailsState.selectedOcrResult
+                if (successfulSelected.size >= 2 && mergedSelected != null && mergedSelected.hasText) {
+                    Text(
+                        text = "Combined · ${mergedSelected.languageName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 2.dp)
                     )
+                    ExtractedTextCard(
+                        result = mergedSelected,
+                        onCopy = { detailsState.copyOcrText(mergedSelected) },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    detailsState.selectedOcrResults
+                        .filter { it.status == com.amresalehin.emregallery.ocr.OcrResultStatus.FAILED }
+                        .forEach { failedResult ->
+                            ExtractedTextCard(
+                                result = failedResult,
+                                onCopy = { detailsState.copyOcrText(failedResult) },
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                } else {
+                    detailsState.selectedOcrResults.forEach { result ->
+                        ExtractedTextCard(
+                            result = result,
+                            onCopy = { detailsState.copyOcrText(result) },
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
                 }
 
                 val sourceOcrText = detailsState.ocrText
@@ -2247,7 +2343,7 @@ fun ActionsTabContent(
                             Text("Enriching with AI OCR…")
                         } else {
                             Icon(
-                                Icons.Default.AutoAwesome,
+                                Icons.Outlined.AutoAwesome,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -2349,7 +2445,7 @@ fun ActionFacePortrait(
             modifier = Modifier.size(26.dp)
         ) {
             Icon(
-                Icons.Default.Edit,
+                Icons.Outlined.Edit,
                 contentDescription = "Rename person",
                 modifier = Modifier.size(13.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
