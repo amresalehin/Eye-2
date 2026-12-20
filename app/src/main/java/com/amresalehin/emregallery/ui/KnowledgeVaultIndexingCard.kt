@@ -66,7 +66,7 @@ private data class VaultIndexingSnapshot(
 @Composable
 fun KnowledgeVaultIndexingCard(
     cardBackground: Color,
-    cardBorder: Color,
+    cardBorder: BorderStroke,
     numberFormat: NumberFormat,
     modifier: Modifier = Modifier
 ) {
@@ -115,7 +115,7 @@ fun KnowledgeVaultIndexingCard(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = cardBackground,
-        border = BorderStroke(1.dp, cardBorder),
+        border = cardBorder,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -253,7 +253,7 @@ fun KnowledgeVaultIndexingCard(
                     },
                     enabled = !isCleaning,
                     shape = CircleShape,
-                    border = BorderStroke(1.dp, cardBorder)
+                    border = cardBorder
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
