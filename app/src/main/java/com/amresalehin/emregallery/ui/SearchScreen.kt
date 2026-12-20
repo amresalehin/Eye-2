@@ -624,58 +624,11 @@ fun SearchScreen(
 
             Spacer(Modifier.height(6.dp))
 
-            // Vault & Notes hits (automatically shown alongside results, or full-screen when Vault chip is active)
-            var vaultSearchHits by remember { mutableStateOf<List<com.amresalehin.emregallery.pkm.UnifiedKnowledgeHit>>(emptyList()) }
-            val shouldLoadVaultHits = (stage == SearchStage.RESULTS && query.isNotBlank()) || filterState.vaultOnly
-            LaunchedEffect(query, filterState.vaultOnly, stage) {
-                vaultSearchHits = if (shouldLoadVaultHits) {
-                    withContext(Dispatchers.IO) {
-                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.searchVaultAndIndexedDocs(
-                            context = context.applicationContext,
-                            query = query,
-                            limit = if (filterState.vaultOnly) 50 else 6
-                        )
-                    }
-                } else {
-                    emptyList()
-                }
-            }
-
             // SCREEN BODY ACCORDING TO CURRENT STAGE
             Box(modifier = Modifier.fillMaxSize().weight(1f).clipToBounds()) {
                 when {
-                    filterState.vaultOnly -> {
-                        if (vaultSearchHits.isEmpty()) {
-                            SearchEmptyState(
-                                query = query,
-                                hasActiveFilters = true,
-                                onResetFilters = { clearFilterAndReturnToDiscoveryIfNeeded() },
-                                isDark = isDark
-                            )
-                        } else {
-                            androidx.compose.foundation.lazy.LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 96.dp)
-                            ) {
-                                item(key = "vault_only_results") {
-                                    VaultSearchHitsSection(
-                                        hits = vaultSearchHits,
-                                        isVaultOnlyMode = true,
-                                        query = query
-                                    )
-                                }
-                            }
-                        }
-                    }
                     stage == SearchStage.RESULTS || (!filterState.isDefault && stage == SearchStage.DISCOVERY) -> {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (vaultSearchHits.isNotEmpty()) {
-                                VaultSearchHitsSection(
-                                    hits = vaultSearchHits,
-                                    isVaultOnlyMode = false,
-                                    query = query
-                                )
-                            }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         SubmittedResultsContent(
                             query = query,
@@ -704,7 +657,6 @@ fun SearchScreen(
                                 filterState.faceFilter == FaceFilter.HAS_FACE -> "With People"
                                 filterState.faceFilter == FaceFilter.NO_FACE -> "Without People"
                                 filterState.aiFilter == AiFilter.AI_ANALYZED -> "AI Analyzed"
-                                filterState.vaultOnly -> "Vault"
                                 filterState.favoritesOnly -> "Favorites"
                                 filterState.mediaType == MediaTypeFilter.PHOTOS -> "Photos"
                                 filterState.mediaType == MediaTypeFilter.VIDEOS -> "Videos"

@@ -469,11 +469,11 @@ class MediaKnowledgeStore(context: Context) : SQLiteOpenHelper(
 
         val result = ArrayList<KnowledgeChunkHit>(top.size)
         for (item in top) {
-            val text = getChunkText(item.mediaUri, item.chunkIndex, modelId) ?: continue
+            val text = getChunkText(item.uri, item.chunkIndex, modelId) ?: continue
             if (text.isNotBlank()) {
                 result.add(
                     KnowledgeChunkHit(
-                        mediaUri = item.mediaUri,
+                        mediaUri = item.uri,
                         chunkIndex = item.chunkIndex,
                         chunkText = text,
                         similarity = item.similarity

@@ -72,6 +72,7 @@ import java.io.File
 import java.text.NumberFormat
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 
@@ -80,6 +81,8 @@ private data class VaultIndexingSnapshot(
     val indexedDocs: Int = 0,
     val vaultPathDisplay: String = "EmreVault",
     val vaultFullPath: String = "",
+    val fullStorageEnabled: Boolean = true,
+    val fullStoragePath: String = "",
     val extraFolders: List<File> = emptyList(),
     val localModelInstalled: Boolean = false
 )
@@ -132,8 +135,14 @@ fun KnowledgeVaultIndexingCard(
             runCatching {
                 val appCtx = context.applicationContext
                 val root = KnowledgeVaultManager.resolveVaultRoot(appCtx)
+                val fullStorageEnabled = KnowledgeVaultManager.isFullStorageIndexingEnabled(appCtx)
+                val fullStorageRoot = KnowledgeVaultManager.resolveFullExternalStorageRoot()
                 val extras = KnowledgeVaultManager.getIndexedFolders(appCtx)
-                    .filter { it.absolutePath != root.absolutePath }
+                    .filter { folder ->
+                        folder.absolutePath != root.absolutePath &&
+                            (!fullStorageEnabled || fullStorageRoot == null ||
+                                !UnifiedKnowledgeIndexer.isPathInsideRoot(folder.absolutePath, fullStorageRoot.absolutePath))
+                    }
                 val totalFiles = UnifiedKnowledgeIndexer.countAllKnowledgeFiles(appCtx)
                 val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
                 val modelReady = SemanticModelManager.isInstalled(appCtx, profile)
@@ -149,6 +158,8 @@ fun KnowledgeVaultIndexingCard(
                     indexedDocs = indexedVault,
                     vaultPathDisplay = root.name.ifBlank { "EmreVault" },
                     vaultFullPath = root.absolutePath,
+                    fullStorageEnabled = fullStorageEnabled,
+                    fullStoragePath = fullStorageRoot?.absolutePath.orEmpty(),
                     extraFolders = extras,
                     localModelInstalled = modelReady
                 )
@@ -390,28 +401,35 @@ fun KnowledgeVaultIndexingCard(
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = if (liveTotal > 0) "$indexPercent% · Pause" else "Indexing",
+                                    text = "$indexPercent%",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.Pause,
+                                    contentDescription = "Pause",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                             isPaused -> {
                                 Icon(
                                     imageVector = Icons.Outlined.PlayArrow,
                                     contentDescription = "Resume",
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(15.dp)
                                 )
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "Resume ($indexPercent%)",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        color = MaterialTheme.colorScheme.secondary
                                     )
                                 )
                             }
@@ -505,16 +523,174 @@ fun KnowledgeVaultIndexingCard(
                 }
             }
 
-            // Expandable Body
+            // Unified Minimal Body: Folders ("All folders" pill + scrollable chips) matching sibling cards
             AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val quickStorageFolders = remember(snapshot.fullStoragePath, snapshot.extraFolders) {
+                        buildList {
+                            val extRoot = snapshot.fullStoragePath.takeIf { it.isNotBlank() }?.let { File(it) }
+                            if (extRoot != null && extRoot.exists() && extRoot.isDirectory) {
+                                listOf("Documents", "Download", "Books", "Notes").forEach { name ->
+                                    val dir = File(extRoot, name)
+                                    if (dir.exists() && dir.isDirectory) add(dir)
+                                }
+                            }
+                            addAll(snapshot.extraFolders)
+                        }.distinctBy { it.absolutePath }
+                    }
+                    val indexedFolderPaths = remember(snapshot.extraFolders, refreshTick) {
+                        KnowledgeVaultManager.getIndexedFolders(context.applicationContext)
+                            .mapTo(HashSet()) { it.absolutePath }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Folders",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (snapshot.fullStorageEnabled) {
+                                MaterialTheme.colorScheme.inverseSurface
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (snapshot.fullStorageEnabled) {
+                                    MaterialTheme.colorScheme.inverseSurface
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !isTaskActive) {
+                                    KnowledgeVaultManager.setFullStorageIndexingEnabled(
+                                        context.applicationContext,
+                                        !snapshot.fullStorageEnabled
+                                    )
+                                    refreshTick++
+                                }
+                                .testTag("knowledge_folders_all_pill")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            ) {
+                                Text(
+                                    text = "All folders",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = if (snapshot.fullStorageEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (snapshot.fullStorageEnabled) {
+                                            MaterialTheme.colorScheme.inverseOnSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    if (quickStorageFolders.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        CenteredScrollablePillRow(
+                            rowModifier = Modifier.testTag("knowledge_folders_horizontal_row"),
+                            spacing = 8.dp
+                        ) {
+                            quickStorageFolders.forEach { folder ->
+                                val isSelected = !snapshot.fullStorageEnabled && folder.absolutePath in indexedFolderPaths
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.inverseSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) {
+                                            MaterialTheme.colorScheme.inverseSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = !isTaskActive) {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    if (snapshot.fullStorageEnabled) {
+                                                        KnowledgeVaultManager.setFullStorageIndexingEnabled(
+                                                            context.applicationContext,
+                                                            false
+                                                        )
+                                                        KnowledgeVaultManager.addIndexedFolder(
+                                                            context.applicationContext,
+                                                            folder.absolutePath
+                                                        )
+                                                    } else if (isSelected) {
+                                                        KnowledgeVaultManager.removeIndexedFolder(
+                                                            context.applicationContext,
+                                                            folder.absolutePath
+                                                        )
+                                                    } else {
+                                                        KnowledgeVaultManager.addIndexedFolder(
+                                                            context.applicationContext,
+                                                            folder.absolutePath
+                                                        )
+                                                    }
+                                                }
+                                                refreshTick++
+                                            }
+                                        }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    ) {
+                                        Text(
+                                            text = folder.name.ifBlank { folder.absolutePath },
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.inverseOnSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                }
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -524,9 +700,11 @@ fun KnowledgeVaultIndexingCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "$totalFolderCount ${if (totalFolderCount == 1) "folder" else "folders"}",
+                            text = "Vault · ${snapshot.vaultPathDisplay}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -539,157 +717,39 @@ fun KnowledgeVaultIndexingCard(
                         )
                     }
 
-                    // Primary Vault Root row
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { showFolderPicker = true }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderCopy,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Vault · ${snapshot.vaultPathDisplay}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = snapshot.vaultFullPath.ifBlank { "Default storage" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "Change Vault folder",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    // Additional Watched Local Folders
-                    if (snapshot.extraFolders.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Local Folders",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            snapshot.extraFolders.forEach { folder ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Folder,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = folder.name.ifBlank { folder.absolutePath },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = folder.absolutePath,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    withContext(Dispatchers.IO) {
-                                                        KnowledgeVaultManager.removeIndexedFolder(
-                                                            context.applicationContext,
-                                                            folder.absolutePath
-                                                        )
-                                                    }
-                                                    refreshTick++
-                                                }
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Close,
-                                                contentDescription = "Remove folder",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Spacer(Modifier.height(2.dp))
 
                     IndexingCardActionButtonGrid(
-                        actions = listOf(
-                            IndexingCardAction(
-                                label = "Add Folder",
-                                leadingIcon = Icons.Outlined.Add,
-                                onClick = { showAddFolderDialog = true },
-                                testTag = "knowledge_action_add_folder"
-                            ),
-                            IndexingCardAction(
-                                label = "Vault Folder",
-                                leadingIcon = Icons.Outlined.Edit,
-                                onClick = { showFolderPicker = true },
-                                testTag = "knowledge_action_change_vault"
-                            ),
-                            IndexingCardAction(
-                                label = "Clean Sidecars",
-                                leadingIcon = Icons.Outlined.DeleteOutline,
-                                enabled = !isCleaning,
-                                isDestructive = true,
-                                onClick = { triggerCleanSidecars() },
-                                testTag = "knowledge_action_clean_sidecars"
+                        actions = buildList {
+                            if (!snapshot.fullStorageEnabled) {
+                                add(
+                                    IndexingCardAction(
+                                        label = "Add Folder",
+                                        leadingIcon = Icons.Outlined.Add,
+                                        onClick = { showAddFolderDialog = true },
+                                        testTag = "knowledge_action_add_folder"
+                                    )
+                                )
+                            }
+                            add(
+                                IndexingCardAction(
+                                    label = "Vault Folder",
+                                    leadingIcon = Icons.Outlined.Edit,
+                                    onClick = { showFolderPicker = true },
+                                    testTag = "knowledge_action_change_vault"
+                                )
                             )
-                        )
+                            add(
+                                IndexingCardAction(
+                                    label = "Clean Sidecars",
+                                    leadingIcon = Icons.Outlined.DeleteOutline,
+                                    enabled = !isCleaning,
+                                    isDestructive = true,
+                                    onClick = { triggerCleanSidecars() },
+                                    testTag = "knowledge_action_clean_sidecars"
+                                )
+                            )
+                        }
                     )
                 }
             }

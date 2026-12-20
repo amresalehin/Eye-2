@@ -3,6 +3,7 @@ package com.amresalehin.emregallery.pkm
 import com.amresalehin.emregallery.semantic.MediaKnowledgeDocumentBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -112,7 +113,7 @@ class UnifiedKnowledgeAndCompactorTest {
         assertEquals("Page 4", VaultGroundedQaEngine.extractSectionLabel("[Page 4]\nRenal physiology notes", 2))
         assertEquals("Mechanism", VaultGroundedQaEngine.extractSectionLabel("## Mechanism\nBlocks ACE enzyme", 1))
         assertEquals("Part 3", VaultGroundedQaEngine.extractSectionLabel("Plain continuation passage", 2))
-        assertEquals(null, VaultGroundedQaEngine.extractSectionLabel("Opening paragraph", 0))
+        assertNull(VaultGroundedQaEngine.extractSectionLabel("Opening paragraph", 0))
 
         val prompt = ContextCompactor.buildGroundedPrompt(
             userQuery = "Explain page 4",

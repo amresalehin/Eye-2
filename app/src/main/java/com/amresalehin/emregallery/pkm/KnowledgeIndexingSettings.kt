@@ -58,8 +58,8 @@ object KnowledgeIndexingSettings {
     const val MAX_CHUNKS_PER_FILE = 128
 
     const val MIN_FILES_PER_PASS = 50
-    const val DEFAULT_MAX_FILES_PER_PASS = 200
-    const val MAX_FILES_PER_PASS = 1000
+    const val DEFAULT_MAX_FILES_PER_PASS = 2000
+    const val MAX_FILES_PER_PASS = 10000
 
     const val DEFAULT_QA_CONTEXT_WINDOW_AUTO = 0
     val QA_CONTEXT_WINDOW_PRESETS: List<Int> = listOf(0, 512, 1024, 2048, 4096)

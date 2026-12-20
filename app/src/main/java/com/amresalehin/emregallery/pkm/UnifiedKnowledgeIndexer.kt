@@ -47,7 +47,8 @@ object UnifiedKnowledgeIndexer {
     val DEFAULT_IGNORED_DIRECTORIES: Set<String> = setOf(
         ".git", ".hg", ".svn", ".ts", ".gradle", ".idea", ".cache", ".venv",
         "node_modules", "build", "dist", "out", "target", "__pycache__",
-        "thumbnails", ".thumbnails", "cache", "code_cache", "app_webview"
+        "thumbnails", ".thumbnails", "cache", "code_cache", "app_webview",
+        "android", "lost.dir", ".android_secure", ".miui", ".recycle"
     )
 
     val INDEXABLE_EXTENSIONS: Set<String> = setOf(
@@ -112,7 +113,8 @@ object UnifiedKnowledgeIndexer {
         maxFilesPerPass: Int? = null,
         rescanAll: Boolean = false,
         beforeEachFile: (suspend () -> Unit)? = null,
-        onFileEvaluated: (suspend (fileName: String, indexedSoFar: Int) -> Unit)? = null
+        onFileEvaluated: (suspend (fileName: String, indexedSoFar: Int) -> Unit)? = null,
+        seenPaths: MutableSet<String>? = null
     ): Int {
         if (!rootDir.exists() || !rootDir.isDirectory) return 0
         val appCtx = context.applicationContext
@@ -140,6 +142,13 @@ object UnifiedKnowledgeIndexer {
                     if (!isIgnoredDirectoryName(child.name, effectiveIgnored)) {
                         stack.add(child)
                     }
+                    continue
+                }
+                val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
+                if (ext !in effectiveExtensions || child.length() !in 1L..maxFileSizeBytes) {
+                    continue
+                }
+                if (seenPaths != null && !seenPaths.add(child.absolutePath)) {
                     continue
                 }
                 currentCoroutineContext().ensureActive()
@@ -346,6 +355,7 @@ object UnifiedKnowledgeIndexer {
         val totalFiles = if (onProgress != null) countAllKnowledgeFiles(appCtx) else 0
         var scanned = 0
         var totalIndexed = 0
+        val seenPaths = HashSet<String>()
         for ((rootDir, isVault) in KnowledgeVaultManager.getAllKnowledgeRoots(appCtx)) {
             totalIndexed += indexDirectoryIntoKnowledgeStore(
                 context = appCtx,
@@ -362,7 +372,8 @@ object UnifiedKnowledgeIndexer {
                     }
                 } else {
                     null
-                }
+                },
+                seenPaths = seenPaths
             )
         }
         return totalIndexed

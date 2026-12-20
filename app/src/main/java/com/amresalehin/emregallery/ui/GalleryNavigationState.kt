@@ -305,7 +305,8 @@ class GalleryNavigationController {
                 )
             }
             lockedClearedState.destination == Destination.MEDIA_INBOX ||
-                lockedClearedState.destination == Destination.FILES -> {
+                lockedClearedState.destination == Destination.FILES ||
+                lockedClearedState.destination == Destination.ASK_EMRE -> {
                 _state.value = lockedClearedState.copy(
                     destination = Destination.HOME,
                     mapFocusItem = null,

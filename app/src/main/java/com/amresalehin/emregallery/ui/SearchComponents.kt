@@ -553,25 +553,6 @@ fun SearchFilterChipsRow(
             dividerCol = dividerCol
         )
 
-        // 10b. VAULT Pill
-        val isVaultSelected = filterState.vaultOnly
-        SearchFilterPill(
-            label = "Vault",
-            isSelected = isVaultSelected,
-            onToggle = {
-                onFilterChange(filterState.copy(vaultOnly = !isVaultSelected))
-            },
-            icon = Icons.Outlined.FolderCopy,
-            contentDescription = "Vault notes",
-            showLabel = true,
-            testTag = "filter_pill_vault",
-            textColor = textColor,
-            secondaryText = secondaryText,
-            cardSurface = cardSurface,
-            selectedSurface = selectedSurface,
-            dividerCol = dividerCol
-        )
-
         // 11. Dynamic Entity Chips (Strictly derived from matching results)
         dynamicChips.forEach { chip ->
             val isChipSelected = when (chip.kind) {

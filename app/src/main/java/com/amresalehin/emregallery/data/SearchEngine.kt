@@ -156,8 +156,7 @@ data class SearchFilterState(
     val faceFilter: FaceFilter = FaceFilter.ALL,
     val aiFilter: AiFilter = AiFilter.ALL,
     val selectedAiCollection: String? = null,
-    val selectedColor: String? = null,
-    val vaultOnly: Boolean = false
+    val selectedColor: String? = null
 ) {
     val isDefault: Boolean
         get() = mediaType == MediaTypeFilter.ALL &&
@@ -172,8 +171,7 @@ data class SearchFilterState(
                 faceFilter == FaceFilter.ALL &&
                 aiFilter == AiFilter.ALL &&
                 selectedAiCollection == null &&
-                selectedColor == null &&
-                !vaultOnly
+                selectedColor == null
 
     val activeFilterCount: Int
         get() {
@@ -191,7 +189,6 @@ data class SearchFilterState(
             if (aiFilter != AiFilter.ALL) count++
             if (selectedAiCollection != null) count++
             if (selectedColor != null) count++
-            if (vaultOnly) count++
             return count
         }
 }

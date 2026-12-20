@@ -1,6 +1,7 @@
 package com.amresalehin.emregallery.pkm
 
 import android.content.Context
+import android.os.Environment
 import com.amresalehin.emregallery.data.MediaItem
 import java.io.File
 import java.text.SimpleDateFormat
@@ -37,6 +38,7 @@ object KnowledgeVaultManager {
     private const val PREFS_NAME = "emre_pkm_prefs"
     private const val KEY_VAULT_ROOT = "vault_root_path"
     private const val KEY_INDEXED_FOLDERS = "indexed_local_folders"
+    private const val KEY_FULL_STORAGE_INDEXING = "kb_full_storage_indexing"
 
     fun resolveVaultRoot(context: Context): File {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -90,16 +92,41 @@ object KnowledgeVaultManager {
         KnowledgeLinkEvents.notifyChanged()
     }
 
+    fun isFullStorageIndexingEnabled(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_FULL_STORAGE_INDEXING, true)
+    }
+
+    fun setFullStorageIndexingEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_FULL_STORAGE_INDEXING, enabled).apply()
+        KnowledgeLinkEvents.notifyChanged()
+    }
+
+    fun resolveFullExternalStorageRoot(): File? {
+        return runCatching {
+            Environment.getExternalStorageDirectory()
+                ?.takeIf { it.exists() && it.isDirectory && it.canRead() }
+        }.getOrNull()
+    }
+
     fun isFolderIndexed(context: Context, path: String): Boolean {
         val target = File(path.trim()).absolutePath
         val vaultPath = resolveVaultRoot(context).absolutePath
         if (target == vaultPath) return true
+        if (isFullStorageIndexingEnabled(context)) {
+            val extRoot = resolveFullExternalStorageRoot()?.absolutePath
+            if (extRoot != null && UnifiedKnowledgeIndexer.isPathInsideRoot(target, extRoot)) {
+                return true
+            }
+        }
         return getIndexedFolders(context).any { it.absolutePath == target }
     }
 
     /**
-     * Returns all knowledge roots to crawl/search: the primary Vault root (`isVault = true`)
-     * followed by all user-added local folders (`isVault = false`), deduplicated.
+     * Returns all knowledge roots to crawl/search: the primary Vault root (`isVault = true`),
+     * full external storage (`isVault = false`) by default when [isFullStorageIndexingEnabled] is true,
+     * and any additional user-added folders outside external storage, deduplicated.
      */
     fun getAllKnowledgeRoots(context: Context): List<Pair<File, Boolean>> {
         val seen = LinkedHashSet<String>()
@@ -108,8 +135,21 @@ object KnowledgeVaultManager {
         if (seen.add(vaultRoot.absolutePath)) {
             result.add(vaultRoot to true)
         }
+        val fullStorageRoot = if (isFullStorageIndexingEnabled(context)) {
+            resolveFullExternalStorageRoot()
+        } else {
+            null
+        }
+        if (fullStorageRoot != null && seen.add(fullStorageRoot.absolutePath)) {
+            result.add(fullStorageRoot to false)
+        }
         for (folder in getIndexedFolders(context)) {
-            if (folder.exists() && folder.isDirectory && seen.add(folder.absolutePath)) {
+            if (!folder.exists() || !folder.isDirectory) continue
+            val abs = folder.absolutePath
+            if (fullStorageRoot != null && UnifiedKnowledgeIndexer.isPathInsideRoot(abs, fullStorageRoot.absolutePath)) {
+                continue
+            }
+            if (seen.add(abs)) {
                 result.add(folder to false)
             }
         }

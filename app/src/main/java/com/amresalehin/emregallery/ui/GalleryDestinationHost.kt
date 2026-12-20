@@ -651,6 +651,7 @@ fun GalleryDestinationHost(
         Destination.SEARCH_SETTINGS,
         Destination.ABOUT,
         Destination.MEDIA_INBOX,
+        Destination.ASK_EMRE,
         Destination.SEARCH -> GalleryUtilityDestinationHost(
             baseDestination = baseDestination,
             navState = navState,

@@ -85,6 +85,13 @@ object KnowledgeFileWatcher {
                         dirsToWatch[subDir.absolutePath] = true
                     }
                 }
+            } else {
+                listOf("Documents", "Download").forEach { sub ->
+                    val subDir = File(rootDir, sub)
+                    if (subDir.exists() && subDir.isDirectory) {
+                        dirsToWatch[subDir.absolutePath] = false
+                    }
+                }
             }
         }
 

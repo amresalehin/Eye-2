@@ -235,7 +235,7 @@ object VaultAssistantActions {
                     .distinctBy { it.lowercase() }
                     .map { SidecarTag(title = it) }
                 TagSpacesSidecarCodec.writeFileSidecar(
-                    file = file,
+                    targetFile = file,
                     meta = existing.copy(tags = mergedTags)
                 )
                 runCatching { UnifiedKnowledgeIndexer.indexSingleFile(appCtx, file) }
