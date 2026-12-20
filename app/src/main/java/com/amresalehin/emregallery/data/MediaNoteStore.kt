@@ -25,6 +25,7 @@ object MediaNoteEvents {
 class MediaNoteStore private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
+    private val appContext = context.applicationContext
     private val cache = LruCache<String, String>(512)
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -83,6 +84,11 @@ class MediaNoteStore private constructor(context: Context) :
                 cache.put(mediaUri, trimmed)
             }
         }
+        runCatching {
+            com.amresalehin.emregallery.pkm.KnowledgeLinkStore
+                .getInstance(appContext)
+                .syncLinksFromText(mediaUri, trimmed)
+        }
         MediaNoteEvents.notifyChanged()
     }
 
@@ -105,11 +111,20 @@ class MediaNoteStore private constructor(context: Context) :
     fun searchUris(query: String): Set<String> {
         val q = query.trim()
         if (q.isEmpty()) return emptySet()
+        val tokens = q.lowercase(java.util.Locale.ROOT)
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return emptySet()
         return runCatching {
             val result = LinkedHashSet<String>()
+            val where = tokens.joinToString(" AND ") { "lower(note) LIKE ? ESCAPE char(92)" }
+            val args = tokens.map { tok ->
+                val escaped = tok.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                "%$escaped%"
+            }.toTypedArray()
             readableDatabase.rawQuery(
-                "SELECT media_uri FROM media_notes WHERE lower(note) LIKE ?",
-                arrayOf("%${q.lowercase()}%")
+                "SELECT media_uri FROM media_notes WHERE $where",
+                args
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     cursor.getString(0)?.let { result.add(it) }

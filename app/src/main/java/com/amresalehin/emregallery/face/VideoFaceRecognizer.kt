@@ -223,9 +223,10 @@ object VideoFaceTracker {
                 for (oIdx in frame.faces.indices) {
                     val obs = frame.faces[oIdx]
                     if (obs.embedding.size != track.centroid.size) continue
+                    if (!obs.embedding.all { it.isFinite() }) continue
                     val normObs = FaceClusterStore.normalize(obs.embedding)
                     val embDist = FaceClusterStore.cosineDistance(normObs, track.centroid)
-                    if (embDist > trackEmbeddingDistance) continue
+                    if (!embDist.isFinite() || embDist > trackEmbeddingDistance) continue
 
                     val iou = computeIoU(track.lastBounds, obs.bounds)
                     val centerDist = hypot(
@@ -321,8 +322,10 @@ object VideoFaceTracker {
         val dim = observations.first().embedding.size
         val sum = FloatArray(dim)
         for (obs in observations) {
-            if (obs.embedding.size != dim) continue
-            val weight = (0.35f + 0.65f * obs.quality.coerceIn(0f, 1f)) * (0.5f + 0.5f * obs.confidence.coerceIn(0f, 1f))
+            if (obs.embedding.size != dim || !obs.embedding.all { it.isFinite() }) continue
+            val safeQ = if (obs.quality.isFinite()) obs.quality.coerceIn(0f, 1f) else 0.5f
+            val safeC = if (obs.confidence.isFinite()) obs.confidence.coerceIn(0f, 1f) else 0.5f
+            val weight = (0.35f + 0.65f * safeQ) * (0.5f + 0.5f * safeC)
             for (i in 0 until dim) {
                 sum[i] += obs.embedding[i] * weight
             }
@@ -499,6 +502,7 @@ object VideoFaceRecognizer {
             val timestampsUs = VideoFrameSamplingPolicy.sampleTimestampsMicros(metaDuration)
 
             for (tsUs in timestampsUs) {
+                if (Thread.currentThread().isInterrupted) throw CancellationException("Video face sampling cancelled")
                 val frame: Bitmap = extractScaledFrame(retriever, tsUs) ?: continue
                 try {
                     val detections = engine.embedBitmap(frame)

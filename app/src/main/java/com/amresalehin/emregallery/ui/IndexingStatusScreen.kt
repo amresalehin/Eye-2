@@ -431,6 +431,13 @@ fun IndexingStatusScreen(
                 }
             )
 
+            // 3. Knowledge Vault Indexing Card
+            KnowledgeVaultIndexingCard(
+                cardBackground = cardBackground,
+                cardBorder = cardBorder,
+                numberFormat = numberFormat
+            )
+
             Spacer(Modifier.navigationBarsPadding())
             Spacer(Modifier.height(16.dp))
         }

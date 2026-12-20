@@ -5,7 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,6 +44,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMosaic
@@ -115,6 +121,9 @@ import coil.request.ImageRequest
 import com.amresalehin.emregallery.data.MediaItem
 import com.amresalehin.emregallery.imagetoolbox.BatchEditProgress
 import com.amresalehin.emregallery.imagetoolbox.CropAspectRatio
+import com.amresalehin.emregallery.imagetoolbox.CropShape
+import com.amresalehin.emregallery.imagetoolbox.GridSplitOptions
+import com.amresalehin.emregallery.imagetoolbox.PdfExtractOptions
 import com.amresalehin.emregallery.imagetoolbox.ImageAdjustments
 import com.amresalehin.emregallery.imagetoolbox.ImageFilterPreset
 import com.amresalehin.emregallery.imagetoolbox.ImageToolboxCategory
@@ -153,6 +162,13 @@ private enum class StudioSubTab(val label: String) {
     ADJUST("Adjust"),
     DRAW("Draw"),
     WATERMARK("Watermark"),
+    RESIZE("Resize"),
+    SPLIT("Split"),
+    COMPARE("Compare"),
+    PALETTE("Palette"),
+    PDF("PDF"),
+    ZIP("ZIP"),
+    BASE64("Base64"),
     HISTORY("History")
 }
 
@@ -282,6 +298,25 @@ fun ImageToolboxScreen(
 
     // PDF options
     var pdfPageSizing by remember { mutableStateOf(PdfPageSizing.A4) }
+    var pdfMarginDp by remember { mutableIntStateOf(24) }
+    var primaryLoadFailed by remember { mutableStateOf(false) }
+    var lastPrimaryUri by remember { mutableStateOf<String?>(null) }
+    var renderedStrokeCount by remember { mutableIntStateOf(0) }
+    var previousTool by remember { mutableStateOf<ImageToolboxTool?>(activeTool) }
+    var watermarkLogoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pickingWatermarkLogo by remember { mutableStateOf(false) }
+    var gridSplitOptions by remember { mutableStateOf(GridSplitOptions()) }
+    var pdfExtractOptions by remember { mutableStateOf(PdfExtractOptions()) }
+    var selectedPdfUri by remember { mutableStateOf<Uri?>(null) }
+    var pdfPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pdfPageCount by remember { mutableIntStateOf(0) }
+    val openPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            selectedPdfUri = uri
+        }
+    }
 
     // Palette / Eyedropper state
     var paletteSwatches by remember { mutableStateOf<List<PaletteColorSwatch>>(emptyList()) }
@@ -389,30 +424,90 @@ fun ImageToolboxScreen(
         redoStack.addAll(states.drop(eventIndex + 1).asReversed())
     }
 
-    // Recycle decoded bitmaps on dispose
+    fun restoreHistoryEntry(eventIndex: Int) {
+        val appliedCount = undoStack.size
+        val states = undoStack.toList() + listOf(snapshot) + redoStack.asReversed()
+        val targetStateIndex = eventIndex + 1
+        if (eventIndex < appliedCount || targetStateIndex !in states.indices) return
+        allowHistoryCoalescing = false
+        snapshot = states[targetStateIndex]
+        undoStack.clear()
+        undoStack.addAll(states.take(targetStateIndex))
+        redoStack.clear()
+        redoStack.addAll(states.drop(targetStateIndex + 1).asReversed())
+    }
+
+    // Clear bitmap references on dispose so Compose never renders recycled bitmaps
     DisposableEffect(Unit) {
         onDispose {
-            primarySourceBitmap?.recycle()
-            secondarySourceBitmap?.recycle()
-            renderedPreviewBitmap?.recycle()
-            collagePreviewBitmap?.recycle()
-            decodedBase64Bitmap?.recycle()
+            primarySourceBitmap = null
+            secondarySourceBitmap = null
+            renderedPreviewBitmap = null
+            collagePreviewBitmap = null
+            decodedBase64Bitmap = null
+            watermarkLogoBitmap = null
+            pdfPreviewBitmap = null
+        }
+    }
+
+    LaunchedEffect(snapshot.watermark.imageUri) {
+        val logoUri = snapshot.watermark.imageUri
+        watermarkLogoBitmap = if (logoUri.isNullOrBlank()) {
+            null
+        } else {
+            ImageToolboxEngine.decodeBitmap(context, logoUri, maxEdgePx = 512)
+        }
+    }
+
+    LaunchedEffect(selectedPdfUri) {
+        val uri = selectedPdfUri
+        if (uri == null) {
+            pdfPreviewBitmap = null
+            pdfPageCount = 0
+        } else {
+            val (preview, count) = runCatching {
+                ImageToolboxEngine.renderPdfPreviewPage(context, uri, pageIndex = 0)
+            }.getOrDefault(null to 0)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            pdfPreviewBitmap = preview
+            pdfPageCount = count
+            if (count == 0) {
+                onShowMessage("Could not read selected PDF")
+            }
         }
     }
 
     // Load primary & secondary preview bitmaps whenever selectedItems changes
     LaunchedEffect(selectedItems) {
         val first = selectedItems.firstOrNull()
+        val primaryChanged = first?.uri != lastPrimaryUri
+        if (primaryChanged) {
+            lastPrimaryUri = first?.uri
+            if (selectedItems.size <= 1) {
+                snapshot = StudioEditSnapshot()
+                undoStack.clear()
+                redoStack.clear()
+                historyEvents.clear()
+                allowHistoryCoalescing = false
+                showOriginalCompare = false
+                sampledSwatch = null
+                sampledPoint = null
+                renderedStrokeCount = 0
+            }
+        }
+
         val decodedFirst = first?.let { ImageToolboxEngine.decodeBitmap(context, it.uri, maxEdgePx = 1280) }
-        val oldFirst = primarySourceBitmap
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         renderedPreviewTransform = TransformState()
         primarySourceBitmap = decodedFirst
-        oldFirst?.recycle()
+        primaryLoadFailed = first != null && decodedFirst == null
 
         if (decodedFirst != null) {
-            widthInput = decodedFirst.width.toString()
-            heightInput = decodedFirst.height.toString()
-            resizeOptions = resizeOptions.copy(widthPx = decodedFirst.width, heightPx = decodedFirst.height)
+            val realW = if (first != null && first.width > 0) first.width else decodedFirst.width
+            val realH = if (first != null && first.height > 0) first.height else decodedFirst.height
+            widthInput = realW.toString()
+            heightInput = realH.toString()
+            resizeOptions = resizeOptions.copy(widthPx = realW, heightPx = realH)
             paletteSwatches = withContext(Dispatchers.Default) {
                 ImageToolboxEngine.extractDominantPalette(decodedFirst, maxColors = 8)
             }
@@ -422,28 +517,28 @@ fun ImageToolboxScreen(
 
         val second = selectedItems.getOrNull(1)
         val decodedSecond = second?.let { ImageToolboxEngine.decodeBitmap(context, it.uri, maxEdgePx = 1080) }
-        val oldSecond = secondarySourceBitmap
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         secondarySourceBitmap = decodedSecond
-        oldSecond?.recycle()
     }
 
     // Keep the workspace preview synchronized with every edit and resize option.
     // Rendering is isolated from the UI thread and cancelled when newer state arrives.
-    LaunchedEffect(primarySourceBitmap, snapshot, activeTool, studioSubTab, resizeOptions) {
+    LaunchedEffect(primarySourceBitmap, snapshot, watermarkLogoBitmap, activeTool, studioSubTab, resizeOptions) {
         val src = primarySourceBitmap
-        if (src == null) {
-            val old = renderedPreviewBitmap
+        if (src == null || src.isRecycled) {
             renderedPreviewBitmap = null
-            old?.recycle()
+            renderedStrokeCount = 0
             return@LaunchedEffect
         }
 
         val snapshotToRender = snapshot
+        val logoToRender = watermarkLogoBitmap
         val isResizePreview = activeTool == ImageToolboxTool.RESIZE_COMPRESS ||
-            activeTool == ImageToolboxTool.WEIGHT_RESIZE
+            activeTool == ImageToolboxTool.WEIGHT_RESIZE ||
+            (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.RESIZE)
 
         val rendered = withContext(Dispatchers.Default) {
-            val edited = ImageToolboxEngine.renderStudioSnapshot(src, snapshotToRender)
+            val edited = ImageToolboxEngine.renderStudioSnapshot(src, snapshotToRender, logoToRender)
             if (!isResizePreview) {
                 edited
             } else {
@@ -478,6 +573,7 @@ fun ImageToolboxScreen(
         val old = renderedPreviewBitmap
         renderedPreviewBitmap = rendered
         renderedPreviewTransform = snapshotToRender.transform
+        renderedStrokeCount = snapshotToRender.strokes.size
         if (old != null && old !== rendered && !old.isRecycled) {
             // Let Compose complete a frame with the replacement before releasing the old bitmap.
             withFrameNanos { }
@@ -487,10 +583,8 @@ fun ImageToolboxScreen(
 
     // Render live Collage/Stitch preview when active
     LaunchedEffect(activeTool, selectedItems, collageOptions) {
-        if (activeTool != ImageToolboxTool.COLLAGE_STITCH || selectedItems.isEmpty()) {
-            val old = collagePreviewBitmap
+        if (activeTool != ImageToolboxTool.COLLAGE_STITCH || selectedItems.size < 2) {
             collagePreviewBitmap = null
-            old?.recycle()
             return@LaunchedEffect
         }
         val composed = withContext(Dispatchers.IO) {
@@ -506,24 +600,27 @@ fun ImageToolboxScreen(
                 loaded.forEach { it.recycle() }
             }
         }
-        val old = collagePreviewBitmap
+        try {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (composed != null && !composed.isRecycled) composed.recycle()
+            throw cancelled
+        }
         collagePreviewBitmap = composed
-        if (old != null && old !== composed) old.recycle()
     }
 
-    // Sync resize mode when opening WEIGHT_RESIZE
+    // Sync resize mode when entering or leaving WEIGHT_RESIZE
     LaunchedEffect(activeTool) {
         if (activeTool == ImageToolboxTool.WEIGHT_RESIZE) {
             resizeOptions = resizeOptions.copy(mode = ResizeMode.TARGET_SIZE_KB)
+        } else if (previousTool == ImageToolboxTool.WEIGHT_RESIZE && resizeOptions.mode == ResizeMode.TARGET_SIZE_KB) {
+            resizeOptions = resizeOptions.copy(mode = ResizeMode.KEEP_SIZE)
         }
+        previousTool = activeTool
     }
 
-    BackHandler {
-        if (activeTool != null && request.initialTool == null) {
-            activeTool = null
-        } else {
-            onBack()
-        }
+    BackHandler(enabled = activeTool != null && request.initialTool == null) {
+        activeTool = null
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -534,12 +631,24 @@ fun ImageToolboxScreen(
 
     fun triggerSaveAction() {
         val tool = activeTool ?: return
+        val effectiveTool = if (tool == ImageToolboxTool.SINGLE_EDIT) {
+            when (studioSubTab) {
+                StudioSubTab.SPLIT -> ImageToolboxTool.IMAGE_SPLITTER
+                StudioSubTab.PDF -> ImageToolboxTool.PDF_EXPORT
+                StudioSubTab.ZIP -> ImageToolboxTool.ZIP_EXPORT
+                StudioSubTab.BASE64 -> ImageToolboxTool.BASE64_UTILS
+                StudioSubTab.RESIZE -> ImageToolboxTool.RESIZE_COMPRESS
+                else -> tool
+            }
+        } else {
+            tool
+        }
         if (isSaving) return
         scope.launch {
             isSaving = true
             batchProgress = null
             try {
-                val result = when (tool) {
+                val result = when (effectiveTool) {
                     ImageToolboxTool.COLLAGE_STITCH -> {
                         if (selectedItems.isEmpty()) error("Select at least one image")
                         val fullBitmaps = withContext(Dispatchers.IO) {
@@ -574,6 +683,7 @@ fun ImageToolboxScreen(
                             context = context,
                             items = selectedItems,
                             pageSizing = pdfPageSizing,
+                            marginDp = pdfMarginDp,
                             onProgress = { batchProgress = it }
                         )
                     }
@@ -590,9 +700,31 @@ fun ImageToolboxScreen(
                         )
                     }
 
-                    else -> {
+                    ImageToolboxTool.IMAGE_SPLITTER -> {
+                        val first = selectedItems.firstOrNull() ?: error("Select an image to split")
+                        ImageToolboxEngine.exportSplitGridToGallery(
+                            context = context,
+                            item = first,
+                            options = gridSplitOptions,
+                            format = resizeOptions.format,
+                            quality = resizeOptions.quality,
+                            onProgress = { batchProgress = it }
+                        )
+                    }
+
+                    ImageToolboxTool.PDF_TO_IMAGES -> {
+                        val uri = selectedPdfUri ?: error("Select a PDF file first")
+                        ImageToolboxEngine.extractPdfPagesToGallery(
+                            context = context,
+                            pdfUri = uri,
+                            options = pdfExtractOptions,
+                            onProgress = { batchProgress = it }
+                        )
+                    }
+
+                    ImageToolboxTool.ZIP_EXPORT -> {
                         if (selectedItems.isEmpty()) error("Select at least one image")
-                        ImageToolboxEngine.runBatchEdit(
+                        ImageToolboxEngine.exportImagesToZip(
                             context = context,
                             items = selectedItems,
                             snapshot = snapshot,
@@ -600,9 +732,33 @@ fun ImageToolboxScreen(
                             onProgress = { batchProgress = it }
                         )
                     }
+
+                    else -> {
+                        if (selectedItems.isEmpty()) error("Select at least one image")
+                        val effectiveResizeOptions = when (effectiveTool) {
+                            ImageToolboxTool.SINGLE_EDIT,
+                            ImageToolboxTool.RESIZE_COMPRESS,
+                            ImageToolboxTool.WEIGHT_RESIZE -> resizeOptions
+                            else -> ResizeConvertOptions(preserveExif = resizeOptions.preserveExif)
+                        }
+                        ImageToolboxEngine.runBatchEdit(
+                            context = context,
+                            items = selectedItems,
+                            snapshot = snapshot,
+                            resizeOptions = effectiveResizeOptions,
+                            onProgress = { batchProgress = it }
+                        )
+                    }
                 }
                 onShowMessage(result.summary)
-                onSaved(result, request.returnToViewerOnSave && selectedItems.size == 1 && tool != ImageToolboxTool.PDF_EXPORT)
+                onSaved(
+                    result,
+                    request.returnToViewerOnSave &&
+                        selectedItems.size == 1 &&
+                        effectiveTool !in setOf(ImageToolboxTool.PDF_EXPORT, ImageToolboxTool.PDF_TO_IMAGES, ImageToolboxTool.ZIP_EXPORT, ImageToolboxTool.IMAGE_SPLITTER)
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 onShowMessage(t.message ?: "Operation failed")
             } finally {
@@ -612,10 +768,12 @@ fun ImageToolboxScreen(
         }
     }
 
-    val canSaveCurrentTool = when (activeTool) {
-        null, ImageToolboxTool.COMPARE, ImageToolboxTool.COLOR_PALETTE -> false
-        ImageToolboxTool.BASE64_UTILS -> decodedBase64Bitmap != null
-        else -> selectedItems.isNotEmpty()
+    val canSaveCurrentTool = when {
+        activeTool == null || activeTool == ImageToolboxTool.COMPARE || activeTool == ImageToolboxTool.COLOR_PALETTE -> false
+        activeTool == ImageToolboxTool.BASE64_UTILS || (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.BASE64) -> decodedBase64Bitmap != null
+        activeTool == ImageToolboxTool.PDF_TO_IMAGES -> selectedPdfUri != null && pdfPageCount > 0
+        activeTool == ImageToolboxTool.COLLAGE_STITCH -> selectedItems.size >= 2
+        else -> selectedItems.isNotEmpty() && !(selectedItems.size == 1 && primaryLoadFailed)
     }
 
     Box(
@@ -694,6 +852,7 @@ fun ImageToolboxScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(top = 72.dp, bottom = 88.dp)
                     .onSizeChanged { workspaceHeightPx = it.height.toFloat().coerceAtLeast(1f) }
             ) {
@@ -723,13 +882,20 @@ fun ImageToolboxScreen(
                                         cropRect = snapshot.transform.cropRect,
                                         transform = snapshot.transform,
                                         onCropChange = { newRect ->
+                                            snapshot = snapshot.copy(
+                                                transform = snapshot.transform.copy(cropRect = newRect)
+                                            )
+                                        },
+                                        onCropChangeFinished = { newRect ->
                                             pushSnapshot(snapshot.copy(
                                                 transform = snapshot.transform.copy(cropRect = newRect)
                                             ))
                                         }
                                     )
                                 } else {
-                                    EmptyPickPlaceholder {
+                                    EmptyPickPlaceholder(
+                                        label = if (primaryLoadFailed) "Could not decode image — tap to pick another" else "Select an image from your gallery"
+                                    ) {
                                         pickerAllowMultiple = false
                                         showPickerSheet = true
                                     }
@@ -739,18 +905,25 @@ fun ImageToolboxScreen(
                             ImageToolboxTool.DRAW_MARKUP -> {
                                 val bmp = renderedPreviewBitmap ?: primarySourceBitmap
                                 if (bmp != null) {
+                                    val pendingStrokes = if (snapshot.strokes.size > renderedStrokeCount) {
+                                        snapshot.strokes.drop(renderedStrokeCount)
+                                    } else {
+                                        emptyList()
+                                    }
                                     InteractiveMarkupCanvas(
                                         bitmap = bmp,
                                         tool = markupTool,
                                         colorArgb = markupColorArgb,
                                         widthFraction = markupWidthFraction,
-                                        existingStrokes = emptyList(),
+                                        existingStrokes = pendingStrokes,
                                         onAddStroke = { stroke ->
                                             pushSnapshot(snapshot.copy(strokes = snapshot.strokes + stroke))
                                         }
                                     )
                                 } else {
-                                    EmptyPickPlaceholder {
+                                    EmptyPickPlaceholder(
+                                        label = if (primaryLoadFailed) "Could not decode image — tap to pick another" else "Select an image from your gallery"
+                                    ) {
                                         pickerAllowMultiple = false
                                         showPickerSheet = true
                                     }
@@ -808,6 +981,49 @@ fun ImageToolboxScreen(
                                 }
                             }
 
+                            ImageToolboxTool.IMAGE_SPLITTER -> {
+                                val bmp = primarySourceBitmap
+                                if (bmp != null) {
+                                    GridSplitPreview(
+                                        bitmap = bmp,
+                                        rows = gridSplitOptions.rows,
+                                        cols = gridSplitOptions.cols
+                                    )
+                                } else {
+                                    EmptyPickPlaceholder(label = "Select an image to slice into tiles") {
+                                        pickerAllowMultiple = false
+                                        showPickerSheet = true
+                                    }
+                                }
+                            }
+
+                            ImageToolboxTool.PDF_TO_IMAGES -> {
+                                val bmp = pdfPreviewBitmap
+                                if (bmp != null) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        BitmapPreviewCard(bitmap = bmp)
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "$pdfPageCount ${if (pdfPageCount == 1) "page" else "pages"}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    EmptyPickPlaceholder(label = "Tap to select a PDF file to extract pages") {
+                                        openPdfLauncher.launch(arrayOf("application/pdf"))
+                                    }
+                                }
+                            }
+
                             else -> {
                                 val displayBmp = if (showOriginalCompare) primarySourceBitmap else (renderedPreviewBitmap ?: primarySourceBitmap)
                                 if (displayBmp != null) {
@@ -831,18 +1047,28 @@ fun ImageToolboxScreen(
                                                 cropRect = snapshot.transform.cropRect,
                                                 transform = snapshot.transform,
                                                 onCropChange = { newRect ->
+                                                    snapshot = snapshot.copy(
+                                                        transform = snapshot.transform.copy(cropRect = newRect)
+                                                    )
+                                                },
+                                                onCropChangeFinished = { newRect ->
                                                     pushSnapshot(snapshot.copy(
                                                         transform = snapshot.transform.copy(cropRect = newRect)
                                                     ))
                                                 }
                                             )
                                         } else if (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.DRAW) {
+                                            val pendingStrokes = if (snapshot.strokes.size > renderedStrokeCount) {
+                                                snapshot.strokes.drop(renderedStrokeCount)
+                                            } else {
+                                                emptyList()
+                                            }
                                             InteractiveMarkupCanvas(
                                                 bitmap = displayBmp,
                                                 tool = markupTool,
                                                 colorArgb = markupColorArgb,
                                                 widthFraction = markupWidthFraction,
-                                                existingStrokes = emptyList(),
+                                                existingStrokes = pendingStrokes,
                                                 onAddStroke = { stroke ->
                                                     pushSnapshot(snapshot.copy(strokes = snapshot.strokes + stroke))
                                                 },
@@ -850,6 +1076,28 @@ fun ImageToolboxScreen(
                                                 flipHorizontal = flipHorizontalDelta,
                                                 flipVertical = flipVerticalDelta
                                             )
+                                        } else if (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.COMPARE && primarySourceBitmap != null) {
+                                            SplitComparePreview(
+                                                leftBitmap = primarySourceBitmap!!,
+                                                rightBitmap = renderedPreviewBitmap ?: primarySourceBitmap!!
+                                            )
+                                        } else if (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.PALETTE) {
+                                            EyedropperPreview(
+                                                bitmap = displayBmp,
+                                                samplePoint = sampledPoint,
+                                                onSample = { pt ->
+                                                    sampledPoint = pt
+                                                    sampledSwatch = ImageToolboxEngine.samplePixelColor(displayBmp, pt.x, pt.y)
+                                                }
+                                            )
+                                        } else if (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.SPLIT) {
+                                            GridSplitPreview(
+                                                bitmap = displayBmp,
+                                                rows = gridSplitOptions.rows,
+                                                cols = gridSplitOptions.cols
+                                            )
+                                        } else if (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.BASE64) {
+                                            BitmapPreviewCard(bitmap = decodedBase64Bitmap ?: displayBmp)
                                         } else {
                                             BitmapPreviewCard(
                                                 bitmap = displayBmp,
@@ -859,7 +1107,7 @@ fun ImageToolboxScreen(
                                             )
                                         }
 
-                                        if (snapshot.hasChanges && !(activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab in setOf(StudioSubTab.CROP, StudioSubTab.DRAW))) {
+                                        if (snapshot.hasChanges && !(activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab in setOf(StudioSubTab.CROP, StudioSubTab.DRAW, StudioSubTab.COMPARE, StudioSubTab.PALETTE, StudioSubTab.SPLIT, StudioSubTab.BASE64))) {
                                             ToolboxPillChip(
                                                 label = if (showOriginalCompare) "Original" else "Compare",
                                                 selected = showOriginalCompare,
@@ -913,6 +1161,7 @@ fun ImageToolboxScreen(
                             .fillMaxWidth()
                             .weight(1f - previewAreaFraction),
                         onUndoEntry = ::undoHistoryEntry,
+                        onRestoreEntry = ::restoreHistoryEntry,
                         onClearHistory = ::clearEditHistory
                     )
                 } else {
@@ -971,12 +1220,29 @@ fun ImageToolboxScreen(
                                 (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.WATERMARK) -> {
                                 WatermarkControls(
                                     watermark = snapshot.watermark,
-                                    onChange = { wm -> pushSnapshot(snapshot.copy(watermark = wm)) }
+                                    onChange = { wm -> pushSnapshot(snapshot.copy(watermark = wm)) },
+                                    onPickLogo = {
+                                        pickingWatermarkLogo = true
+                                        pickerAllowMultiple = false
+                                        showPickerSheet = true
+                                    },
+                                    onClearLogo = {
+                                        pushSnapshot(snapshot.copy(watermark = snapshot.watermark.copy(imageUri = null)))
+                                    },
+                                    onInsertDateStamp = {
+                                        val millis = selectedItems.firstOrNull()?.dateTakenMillis
+                                            ?.takeIf { it > 0L }
+                                            ?: System.currentTimeMillis()
+                                        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                                            .format(java.util.Date(millis))
+                                        pushSnapshot(snapshot.copy(watermark = snapshot.watermark.copy(text = stamp)))
+                                    }
                                 )
                             }
 
                             activeTool == ImageToolboxTool.RESIZE_COMPRESS ||
-                                activeTool == ImageToolboxTool.WEIGHT_RESIZE -> {
+                                activeTool == ImageToolboxTool.WEIGHT_RESIZE ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.RESIZE) -> {
                                 ResizeConvertControls(
                                     options = resizeOptions,
                                     widthInput = widthInput,
@@ -1025,7 +1291,8 @@ fun ImageToolboxScreen(
                                 )
                             }
 
-                            activeTool == ImageToolboxTool.COLOR_PALETTE -> {
+                            activeTool == ImageToolboxTool.COLOR_PALETTE ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.PALETTE) -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (sampledSwatch != null) {
                                         Text(
@@ -1054,7 +1321,8 @@ fun ImageToolboxScreen(
                                 }
                             }
 
-                            activeTool == ImageToolboxTool.PDF_EXPORT -> {
+                            activeTool == ImageToolboxTool.PDF_EXPORT ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.PDF) -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text(
                                         text = "Page Size",
@@ -1067,10 +1335,120 @@ fun ImageToolboxScreen(
                                         selected = { pdfPageSizing == it },
                                         onClick = { pdfPageSizing = it }
                                     )
+                                    if (pdfPageSizing != PdfPageSizing.FIT_IMAGE) {
+                                        ToolboxSliderRow(
+                                            label = "Page Margin",
+                                            value = pdfMarginDp.toFloat(),
+                                            valueRange = 0f..72f,
+                                            valueText = "${pdfMarginDp}dp",
+                                            onValueChange = { pdfMarginDp = it.roundToInt() }
+                                        )
+                                    }
                                 }
                             }
 
-                            activeTool == ImageToolboxTool.BASE64_UTILS -> {
+                            activeTool == ImageToolboxTool.IMAGE_SPLITTER ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.SPLIT) -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        text = "Grid Presets (${gridSplitOptions.rows} × ${gridSplitOptions.cols} = ${gridSplitOptions.rows * gridSplitOptions.cols} tiles)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val presets = listOf(
+                                        "2×2" to GridSplitOptions(2, 2),
+                                        "3×3" to GridSplitOptions(3, 3),
+                                        "1×3" to GridSplitOptions(1, 3),
+                                        "3×1" to GridSplitOptions(3, 1),
+                                        "2×3" to GridSplitOptions(2, 3),
+                                        "3×2" to GridSplitOptions(3, 2)
+                                    )
+                                    ToolboxAdaptivePillRow(
+                                        items = presets,
+                                        label = { it.first },
+                                        selected = { it.second == gridSplitOptions },
+                                        minItemWidth = 64.dp,
+                                        onClick = { (_, opt) -> gridSplitOptions = opt }
+                                    )
+                                    ToolboxSliderRow(
+                                        label = "Rows",
+                                        value = gridSplitOptions.rows.toFloat(),
+                                        valueRange = 1f..6f,
+                                        valueText = "${gridSplitOptions.rows}",
+                                        onValueChange = { gridSplitOptions = gridSplitOptions.copy(rows = it.roundToInt()) }
+                                    )
+                                    ToolboxSliderRow(
+                                        label = "Columns",
+                                        value = gridSplitOptions.cols.toFloat(),
+                                        valueRange = 1f..6f,
+                                        valueText = "${gridSplitOptions.cols}",
+                                        onValueChange = { gridSplitOptions = gridSplitOptions.copy(cols = it.roundToInt()) }
+                                    )
+                                    ToolboxAdaptivePillRow(
+                                        items = OutputImageFormat.entries,
+                                        label = { it.label },
+                                        selected = { resizeOptions.format == it },
+                                        minItemWidth = 76.dp,
+                                        onClick = { fmt -> resizeOptions = resizeOptions.copy(format = fmt) }
+                                    )
+                                }
+                            }
+
+                            activeTool == ImageToolboxTool.PDF_TO_IMAGES -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ToolboxPillChip(
+                                        label = if (selectedPdfUri != null) "Change PDF ($pdfPageCount pages)" else "Choose PDF Document",
+                                        selected = true,
+                                        icon = Icons.Default.PictureAsPdf,
+                                        onClick = { openPdfLauncher.launch(arrayOf("application/pdf")) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    ToolboxSliderRow(
+                                        label = "Render Scale",
+                                        value = pdfExtractOptions.scaleFactor,
+                                        valueRange = 1f..3f,
+                                        valueText = String.format(java.util.Locale.US, "%.1fx", pdfExtractOptions.scaleFactor),
+                                        onValueChange = { pdfExtractOptions = pdfExtractOptions.copy(scaleFactor = it) }
+                                    )
+                                    ToolboxAdaptivePillRow(
+                                        items = OutputImageFormat.entries,
+                                        label = { it.label },
+                                        selected = { pdfExtractOptions.format == it },
+                                        minItemWidth = 76.dp,
+                                        onClick = { fmt -> pdfExtractOptions = pdfExtractOptions.copy(format = fmt) }
+                                    )
+                                }
+                            }
+
+                            activeTool == ImageToolboxTool.ZIP_EXPORT ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.ZIP) -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        text = "Archive ${selectedItems.size} ${if (selectedItems.size == 1) "image" else "images"} into a ZIP in Documents/EmreGallery",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    ToolboxAdaptivePillRow(
+                                        items = OutputImageFormat.entries,
+                                        label = { it.label },
+                                        selected = { resizeOptions.format == it },
+                                        minItemWidth = 76.dp,
+                                        onClick = { fmt -> resizeOptions = resizeOptions.copy(format = fmt) }
+                                    )
+                                    if (resizeOptions.format.supportsQuality) {
+                                        ToolboxSliderRow(
+                                            label = "Quality",
+                                            value = resizeOptions.quality.toFloat(),
+                                            valueRange = 10f..100f,
+                                            valueText = "${resizeOptions.quality}%",
+                                            onValueChange = { resizeOptions = resizeOptions.copy(quality = it.roundToInt()) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            activeTool == ImageToolboxTool.BASE64_UTILS ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.BASE64) -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1106,9 +1484,7 @@ fun ImageToolboxScreen(
                                                         ImageToolboxEngine.decodeFromBase64(base64Text)
                                                     }
                                                     if (decoded != null) {
-                                                        val old = decodedBase64Bitmap
                                                         decodedBase64Bitmap = decoded
-                                                        old?.recycle()
                                                         onShowMessage("Decoded ${decoded.width}×${decoded.height}")
                                                     } else {
                                                         onShowMessage("Invalid Base64 image data")
@@ -1137,7 +1513,8 @@ fun ImageToolboxScreen(
                                 }
                             }
 
-                            activeTool == ImageToolboxTool.COMPARE -> {
+                            activeTool == ImageToolboxTool.COMPARE ||
+                                (activeTool == ImageToolboxTool.SINGLE_EDIT && studioSubTab == StudioSubTab.COMPARE) -> {
                                 Text(
                                     text = "Drag horizontally across the preview to compare.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -1278,10 +1655,10 @@ fun ImageToolboxScreen(
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.RestartAlt,
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                         contentDescription = "Undo",
                                         tint = if (undoStack.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                                 IconButton(
@@ -1290,10 +1667,10 @@ fun ImageToolboxScreen(
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Refresh,
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = "Redo",
                                         tint = if (redoStack.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                                 IconButton(
@@ -1301,7 +1678,7 @@ fun ImageToolboxScreen(
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Refresh,
+                                        imageVector = Icons.Default.RestartAlt,
                                         contentDescription = "Reset edits",
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(19.dp)
@@ -1334,7 +1711,14 @@ fun ImageToolboxScreen(
                                 }
                             } else if (canSaveCurrentTool) {
                                 ToolboxPillChip(
-                                    label = if (selectedItems.size > 1 && activeTool != ImageToolboxTool.COLLAGE_STITCH && activeTool != ImageToolboxTool.PDF_EXPORT) "Run (${selectedItems.size})" else "Save",
+                                    label = when {
+                                        activeTool == ImageToolboxTool.PDF_EXPORT -> "Export PDF"
+                                        activeTool == ImageToolboxTool.PDF_TO_IMAGES -> "Extract ($pdfPageCount)"
+                                        activeTool == ImageToolboxTool.IMAGE_SPLITTER -> "Split (${gridSplitOptions.rows * gridSplitOptions.cols})"
+                                        activeTool == ImageToolboxTool.ZIP_EXPORT -> "Export ZIP"
+                                        selectedItems.size > 1 && activeTool != ImageToolboxTool.COLLAGE_STITCH -> "Run (${selectedItems.size})"
+                                        else -> "Save"
+                                    },
                                     selected = true,
                                     icon = Icons.Default.Check,
                                     onClick = { triggerSaveAction() },
@@ -1414,13 +1798,28 @@ fun ImageToolboxScreen(
         if (showPickerSheet) {
             ToolboxMediaPickerSheet(
                 allImages = galleryImages,
-                initialSelectedUris = selectedItems.map { it.uri }.toSet(),
-                allowMultiple = pickerAllowMultiple,
+                initialSelectedUris = if (pickingWatermarkLogo) {
+                    setOfNotNull(snapshot.watermark.imageUri)
+                } else {
+                    selectedItems.map { it.uri }.toSet()
+                },
+                allowMultiple = if (pickingWatermarkLogo) false else pickerAllowMultiple,
                 onConfirm = { picked ->
-                    selectedItems = picked
+                    if (pickingWatermarkLogo) {
+                        val logoUri = picked.firstOrNull()?.uri
+                        if (logoUri != null) {
+                            pushSnapshot(snapshot.copy(watermark = snapshot.watermark.copy(imageUri = logoUri)))
+                        }
+                        pickingWatermarkLogo = false
+                    } else {
+                        selectedItems = picked
+                    }
                     showPickerSheet = false
                 },
-                onDismiss = { showPickerSheet = false }
+                onDismiss = {
+                    pickingWatermarkLogo = false
+                    showPickerSheet = false
+                }
             )
         }
     }
@@ -1485,8 +1884,9 @@ private fun BitmapPreviewCard(
                 .align(Alignment.TopStart)
                 .padding(10.dp)
         ) {
+            val swapAxes = abs(((rotationDegrees % 180f) + 180f) % 180f - 90f) < 45f
             Text(
-                text = if (abs(rotationDegrees % 180f) > 0.5f) "${bitmap.height} × ${bitmap.width}" else "${bitmap.width} × ${bitmap.height}",
+                text = if (swapAxes) "${bitmap.height} × ${bitmap.width}" else "${bitmap.width} × ${bitmap.height}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1533,6 +1933,7 @@ private fun StudioHistoryPanel(
     activeCount: Int,
     modifier: Modifier = Modifier,
     onUndoEntry: (Int) -> Unit,
+    onRestoreEntry: (Int) -> Unit = {},
     onClearHistory: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     bottomContentPadding: Dp = 16.dp
@@ -1737,6 +2138,15 @@ private fun StudioHistoryPanel(
                                     ) {
                                         Text("Undo", style = MaterialTheme.typography.labelMedium)
                                     }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onRestoreEntry(index) },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(34.dp)
+                                    ) {
+                                        Text("Restore", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }
@@ -1886,6 +2296,42 @@ private fun CropTransformControls(
                 onUpdate(snapshot.copy(transform = transform.copy(straightenDegrees = deg)))
             }
         )
+
+        ToolboxAdaptivePillRow(
+            items = CropShape.entries,
+            label = { it.label },
+            selected = { transform.cropShape == it },
+            minItemWidth = 76.dp,
+            onClick = { shape ->
+                onUpdate(snapshot.copy(transform = transform.copy(cropShape = shape)))
+            }
+        )
+
+        if (transform.cropShape == CropShape.ROUNDED) {
+            ToolboxSliderRow(
+                label = "Corner Radius",
+                value = transform.shapeCornerRadiusFraction,
+                valueRange = 0.02f..0.45f,
+                valueText = "${(transform.shapeCornerRadiusFraction * 100f).roundToInt()}%",
+                onValueChange = { frac ->
+                    onUpdate(snapshot.copy(transform = transform.copy(shapeCornerRadiusFraction = frac)))
+                }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Auto-trim solid borders", style = MaterialTheme.typography.bodyMedium)
+            Switch(
+                checked = transform.autoTrimBorders,
+                onCheckedChange = { enabled ->
+                    onUpdate(snapshot.copy(transform = transform.copy(autoTrimBorders = enabled)))
+                }
+            )
+        }
     }
 }
 
@@ -1943,6 +2389,34 @@ private fun FiltersAndAdjustControls(
             onValueChange = { onChange(adjustments.copy(warmth = it)) }
         )
         ToolboxSliderRow(
+            label = "Tint",
+            value = adjustments.tint,
+            valueRange = -1f..1f,
+            valueText = "${(adjustments.tint * 100f).roundToInt()}",
+            onValueChange = { onChange(adjustments.copy(tint = it)) }
+        )
+        ToolboxSliderRow(
+            label = "Highlights",
+            value = adjustments.highlights,
+            valueRange = -1f..1f,
+            valueText = "${(adjustments.highlights * 100f).roundToInt()}",
+            onValueChange = { onChange(adjustments.copy(highlights = it)) }
+        )
+        ToolboxSliderRow(
+            label = "Shadows",
+            value = adjustments.shadows,
+            valueRange = -1f..1f,
+            valueText = "${(adjustments.shadows * 100f).roundToInt()}",
+            onValueChange = { onChange(adjustments.copy(shadows = it)) }
+        )
+        ToolboxSliderRow(
+            label = "Fade",
+            value = adjustments.fade,
+            valueRange = 0f..1f,
+            valueText = "${(adjustments.fade * 100f).roundToInt()}%",
+            onValueChange = { onChange(adjustments.copy(fade = it)) }
+        )
+        ToolboxSliderRow(
             label = "Vignette",
             value = adjustments.vignette,
             valueRange = 0f..1f,
@@ -1969,6 +2443,13 @@ private fun FiltersAndAdjustControls(
             valueRange = 0f..1f,
             valueText = "${(adjustments.grain * 100f).roundToInt()}%",
             onValueChange = { onChange(adjustments.copy(grain = it)) }
+        )
+        ToolboxSliderRow(
+            label = "Pixelate",
+            value = adjustments.pixelateSize.toFloat(),
+            valueRange = 0f..48f,
+            valueText = if (adjustments.pixelateSize > 0) "${adjustments.pixelateSize}px" else "Off",
+            onValueChange = { onChange(adjustments.copy(pixelateSize = it.roundToInt())) }
         )
     }
 }
@@ -2040,7 +2521,10 @@ private fun DrawMarkupControls(
 @Composable
 private fun WatermarkControls(
     watermark: WatermarkOptions,
-    onChange: (WatermarkOptions) -> Unit
+    onChange: (WatermarkOptions) -> Unit,
+    onPickLogo: () -> Unit = {},
+    onClearLogo: () -> Unit = {},
+    onInsertDateStamp: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
@@ -2050,6 +2534,44 @@ private fun WatermarkControls(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ToolboxPillChip(
+                label = if (watermark.imageUri.isNullOrBlank()) "Add Logo" else "Change Logo",
+                selected = !watermark.imageUri.isNullOrBlank(),
+                icon = Icons.Default.Image,
+                onClick = onPickLogo,
+                modifier = Modifier.weight(1f)
+            )
+            if (!watermark.imageUri.isNullOrBlank()) {
+                ToolboxPillChip(
+                    label = "Remove Logo",
+                    selected = false,
+                    icon = Icons.Default.Close,
+                    onClick = onClearLogo,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                ToolboxPillChip(
+                    label = "Date Stamp",
+                    selected = false,
+                    icon = Icons.Default.History,
+                    onClick = onInsertDateStamp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        if (!watermark.imageUri.isNullOrBlank()) {
+            ToolboxSliderRow(
+                label = "Logo Size",
+                value = watermark.imageScaleRatio,
+                valueRange = 0.08f..0.55f,
+                valueText = "${(watermark.imageScaleRatio * 100f).roundToInt()}%",
+                onValueChange = { onChange(watermark.copy(imageScaleRatio = it)) }
+            )
+        }
         ToolboxSliderRow(
             label = "Size",
             value = watermark.fontSizeRatio,
@@ -2220,6 +2742,20 @@ private fun ResizeConvertControls(
             )
         }
 
+        if (options.mode == ResizeMode.PERCENTAGE || options.mode == ResizeMode.DIMENSIONS) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Prevent upscaling", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = options.preventUpscale,
+                    onCheckedChange = { onOptionsChange(options.copy(preventUpscale = it)) }
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2294,6 +2830,9 @@ private fun iconForTool(tool: ImageToolboxTool): ImageVector = when (tool) {
     ImageToolboxTool.COLOR_PALETTE -> Icons.Default.Palette
     ImageToolboxTool.PDF_EXPORT -> Icons.Default.PictureAsPdf
     ImageToolboxTool.BASE64_UTILS -> Icons.Default.Code
+    ImageToolboxTool.IMAGE_SPLITTER -> Icons.Default.GridView
+    ImageToolboxTool.PDF_TO_IMAGES -> Icons.Default.PictureAsPdf
+    ImageToolboxTool.ZIP_EXPORT -> Icons.Default.Download
 }
 
 @Composable
@@ -2399,5 +2938,12 @@ private fun iconForStudioSubTab(tab: StudioSubTab): ImageVector = when (tab) {
     StudioSubTab.ADJUST -> Icons.Default.Tune
     StudioSubTab.DRAW -> Icons.Default.Edit
     StudioSubTab.WATERMARK -> Icons.Default.TextFields
+    StudioSubTab.RESIZE -> Icons.Default.HighQuality
+    StudioSubTab.SPLIT -> Icons.Default.GridView
+    StudioSubTab.COMPARE -> Icons.Default.CompareArrows
+    StudioSubTab.PALETTE -> Icons.Default.Palette
+    StudioSubTab.PDF -> Icons.Default.PictureAsPdf
+    StudioSubTab.ZIP -> Icons.Default.Download
+    StudioSubTab.BASE64 -> Icons.Default.Code
     StudioSubTab.HISTORY -> Icons.Default.History
 }

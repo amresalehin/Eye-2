@@ -1,7 +1,6 @@
 package com.amresalehin.emregallery.ui
 
 import android.Manifest
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -67,7 +66,6 @@ import coil.compose.AsyncImage
 import com.amresalehin.emregallery.data.*
 import com.amresalehin.emregallery.ocr.TesseractOcr
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -75,7 +73,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
 import java.util.*
 
 internal fun shouldExitSearchToOriginOnBack(
@@ -237,6 +234,7 @@ fun SearchScreen(
     val noteDataVersion by MediaNoteEvents.dataVersion.collectAsState()
     val colorDataVersion by MediaColorEvents.dataVersion.collectAsState()
     val customPlaces by remember(context) { CustomPlaceStore.getInstance(context).places }.collectAsState()
+    val searchSettings by remember(context) { SearchSettingsStore.settingsFlow(context) }.collectAsState()
     val randomSortSeed by RandomSortOrder.seed.collectAsState()
     val effectiveRandomSeed = if (RandomSortOrder.isRandom(sortOrder)) randomSortSeed else 0L
 
@@ -249,7 +247,8 @@ fun SearchScreen(
         filterState,
         sortOrder,
         effectiveRandomSeed,
-        faceEngineId
+        faceEngineId,
+        searchSettings
     ) { Any() }
     val searchRefreshKey = remember(
         userSearchInputKey,
@@ -267,8 +266,10 @@ fun SearchScreen(
         faceStoreUpdateTick
     ) { Any() }
     var completedUserSearchKey by remember { mutableStateOf<Any?>(null) }
+    var isSemanticEnrichmentRunning by remember { mutableStateOf(false) }
     val isSearchRunning = shouldComputeSearchResults &&
-        completedUserSearchKey !== userSearchInputKey
+        (completedUserSearchKey !== userSearchInputKey ||
+            (isSemanticEnrichmentRunning && searchResultsData.items.isEmpty()))
     LaunchedEffect(Unit) {
         AiStoreEvents.updates.debounce(400L).collectLatest { aiUpdateTick++ }
     }
@@ -293,7 +294,7 @@ fun SearchScreen(
                 while (true) {
                     delay(1_500L)
                     val current = pending.value
-                    if (current != lastHandled) {
+                    if (current != lastHandled && stage != SearchStage.TYPING) {
                         lastHandled = current
                         semanticUpdateTick++
                     }
@@ -429,8 +430,8 @@ fun SearchScreen(
                     sortOrder = sortOrder,
                     mediaByUri = allMediaByUri,
                     faceEngineId = faceEngineId,
-                    useAiQueryTranslation = false,
-                    includeHeavyEnrichment = false
+                    includeHeavyEnrichment = false,
+                    searchSettings = searchSettings
                 )
                 currentCoroutineContext().ensureActive()
                 if (isNewUserInput || hasSearchResultsChanged(searchResultsData, fastResults)) {
@@ -439,30 +440,38 @@ fun SearchScreen(
                 completedUserSearchKey = userSearchInputKey
             }
 
-            // Phase 2: Background fuzzy, semantic/knowledge vector, and optional AI Q&A enrichment.
+            // Phase 2: Background fuzzy and semantic/knowledge vector enrichment.
             // On background index ticks for an already-displayed query, run Phase 2 directly so
             // existing enriched hits don't briefly disappear during Phase 1 and pop back in Phase 2.
             if (query.isNotBlank()) {
-                val enrichedResults = searchEngine.searchMedia(
-                    query = query,
-                    media = allMedia,
-                    filter = filterState,
-                    sortMode = null,
-                    customAlbums = customAlbums,
-                    customTagsMap = customTagsMap,
-                    customPeopleMap = customPeopleMap,
-                    favourites = favourites,
-                    sortOrder = sortOrder,
-                    mediaByUri = allMediaByUri,
-                    faceEngineId = faceEngineId,
-                    useAiQueryTranslation = false,
-                    includeHeavyEnrichment = true
-                )
-                currentCoroutineContext().ensureActive()
-                if (hasSearchResultsChanged(searchResultsData, enrichedResults)) {
-                    searchResultsData = enrichedResults
+                isSemanticEnrichmentRunning = true
+                try {
+                    if (isNewUserInput) {
+                        delay(180L)
+                    }
+                    val enrichedResults = searchEngine.searchMedia(
+                        query = query,
+                        media = allMedia,
+                        filter = filterState,
+                        sortMode = null,
+                        customAlbums = customAlbums,
+                        customTagsMap = customTagsMap,
+                        customPeopleMap = customPeopleMap,
+                        favourites = favourites,
+                        sortOrder = sortOrder,
+                        mediaByUri = allMediaByUri,
+                        faceEngineId = faceEngineId,
+                        includeHeavyEnrichment = true,
+                        searchSettings = searchSettings
+                    )
+                    currentCoroutineContext().ensureActive()
+                    if (hasSearchResultsChanged(searchResultsData, enrichedResults)) {
+                        searchResultsData = enrichedResults
+                    }
+                    completedUserSearchKey = userSearchInputKey
+                } finally {
+                    isSemanticEnrichmentRunning = false
                 }
-                completedUserSearchKey = userSearchInputKey
             }
         }
     }
@@ -477,33 +486,23 @@ fun SearchScreen(
         }
     }
 
-    // Handle Back Press navigation cleanly
-    BackHandler {
+    // Handle internal search back steps only; let GalleryApp's PredictiveBackHandler handle exiting Search.
+    val shouldInterceptSearchBack = shouldInterceptSearchBack(
+        returnToOriginOnActiveFilter = returnToOriginOnActiveFilterBack,
+        hasActiveFilter = !filterState.isDefault,
+        stage = stage,
+        query = query
+    )
+    BackHandler(enabled = shouldInterceptSearchBack) {
         when {
-            shouldExitSearchToOriginOnBack(
-                returnToOriginOnActiveFilter = returnToOriginOnActiveFilterBack,
-                hasActiveFilter = !filterState.isDefault
-            ) -> onBack()
             !filterState.isDefault -> {
                 clearFilterAndReturnToDiscoveryIfNeeded()
             }
-            stage == SearchStage.RESULTS -> {
-                // If in results, go back to typing/discovery
-                if (query.isNotBlank()) {
-                    onQueryChange(query)
-                } else {
-                    onBack()
-                }
+            stage == SearchStage.RESULTS && query.isNotBlank() -> {
+                onQueryChange(query)
             }
-            stage == SearchStage.TYPING -> {
-                if (query.isNotEmpty()) {
-                    onQueryChange("")
-                } else {
-                    onBack()
-                }
-            }
-            stage == SearchStage.DISCOVERY -> {
-                onBack()
+            stage == SearchStage.TYPING && query.isNotEmpty() -> {
+                onQueryChange("")
             }
         }
     }
@@ -618,45 +617,59 @@ fun SearchScreen(
 
             Spacer(Modifier.height(6.dp))
 
+            // Vault & Notes hits (automatically shown alongside results, or full-screen when Vault chip is active)
+            var vaultSearchHits by remember { mutableStateOf<List<com.amresalehin.emregallery.pkm.UnifiedKnowledgeHit>>(emptyList()) }
+            val shouldLoadVaultHits = (stage == SearchStage.RESULTS && query.isNotBlank()) || filterState.vaultOnly
+            LaunchedEffect(query, filterState.vaultOnly, stage) {
+                vaultSearchHits = if (shouldLoadVaultHits) {
+                    withContext(Dispatchers.IO) {
+                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.searchVaultAndIndexedDocs(
+                            context = context.applicationContext,
+                            query = query,
+                            limit = if (filterState.vaultOnly) 50 else 6
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+            }
+
             // SCREEN BODY ACCORDING TO CURRENT STAGE
             Box(modifier = Modifier.fillMaxSize().weight(1f).clipToBounds()) {
                 when {
-                    stage == SearchStage.RESULTS || (!filterState.isDefault && stage == SearchStage.DISCOVERY) -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            val kbAnswer = searchResultsData.aiKnowledgeAnswer
-                            if (!kbAnswer.isNullOrBlank() && !isSearchRunning) {
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 8.dp)
-                                        .testTag("search_knowledge_answer_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .padding(top = 2.dp, end = 10.dp)
-                                                .size(16.dp)
-                                        )
-                                        Text(
-                                            text = kbAnswer,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontSize = 13.sp,
-                                                lineHeight = 18.sp,
-                                                color = textColor
-                                            )
-                                        )
-                                    }
+                    filterState.vaultOnly -> {
+                        if (vaultSearchHits.isEmpty()) {
+                            SearchEmptyState(
+                                query = query,
+                                hasActiveFilters = true,
+                                onResetFilters = { clearFilterAndReturnToDiscoveryIfNeeded() },
+                                isDark = isDark
+                            )
+                        } else {
+                            androidx.compose.foundation.lazy.LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 96.dp)
+                            ) {
+                                item(key = "vault_only_results") {
+                                    VaultSearchHitsSection(
+                                        hits = vaultSearchHits,
+                                        isVaultOnlyMode = true,
+                                        query = query
+                                    )
                                 }
                             }
-                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                        }
+                    }
+                    stage == SearchStage.RESULTS || (!filterState.isDefault && stage == SearchStage.DISCOVERY) -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (vaultSearchHits.isNotEmpty()) {
+                                VaultSearchHitsSection(
+                                    hits = vaultSearchHits,
+                                    isVaultOnlyMode = false,
+                                    query = query
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         SubmittedResultsContent(
                             query = query,
                             resultsData = searchResultsData,
@@ -684,6 +697,7 @@ fun SearchScreen(
                                 filterState.faceFilter == FaceFilter.HAS_FACE -> "With People"
                                 filterState.faceFilter == FaceFilter.NO_FACE -> "Without People"
                                 filterState.aiFilter == AiFilter.AI_ANALYZED -> "AI Analyzed"
+                                filterState.vaultOnly -> "Vault"
                                 filterState.favoritesOnly -> "Favorites"
                                 filterState.mediaType == MediaTypeFilter.PHOTOS -> "Photos"
                                 filterState.mediaType == MediaTypeFilter.VIDEOS -> "Videos"
@@ -702,6 +716,7 @@ fun SearchScreen(
                             onMoveSelectedToLocked = onMoveSelectedToLocked,
                             onMoveSelectedToBin = onMoveSelectedToBin,
                             onAddSelectedToAlbum = onAddSelectedToAlbum,
+                            searchSettings = searchSettings,
                             isDark = isDark
                         )
                             }
@@ -862,7 +877,9 @@ fun SearchScreen(
             onDismiss = { showViewOptionsSheet = false },
             showListOption = true,
             listViewSelected = listView,
-            onListViewSelected = onListViewChange
+            onListViewSelected = onListViewChange,
+            showSearchSettingsSection = true,
+            showRelevanceSortOption = true
         )
     }
 
@@ -1613,6 +1630,7 @@ private fun SubmittedResultsContent(
     onMoveSelectedToLocked: (List<MediaItem>) -> Unit,
     onMoveSelectedToBin: (List<MediaItem>) -> Unit,
     onAddSelectedToAlbum: (List<MediaItem>) -> Unit,
+    searchSettings: SearchSettings = SearchSettings(),
     isDark: Boolean = false
 ) {
     if (isSearching) {
@@ -1650,7 +1668,15 @@ private fun SubmittedResultsContent(
     // Search used to regroup and chunk its results synchronously during composition.
     // Prepare the exact same grouped-row structure as Home off the UI thread instead.
     var preparedGrid by remember { mutableStateOf<PreparedSearchGridData?>(null) }
-    val effectiveGroupBy = if (RandomSortOrder.isRandom(sortOrder)) "none" else groupBy
+    val isRelevanceOrdered = sortOrder == "relevance" || (
+        searchSettings.preferRelevanceSort &&
+            query.isNotBlank() &&
+            (sortOrder == "date_desc" || sortOrder == "date_taken_desc")
+    )
+    val effectiveGroupBy = if (
+        RandomSortOrder.isRandom(sortOrder) ||
+        (searchSettings.flattenGroupingOnRelevance && isRelevanceOrdered)
+    ) "none" else groupBy
     LaunchedEffect(results, homeGridColumns, isTrueMosaic, effectiveGroupBy, folderSortOrder, listView) {
         val nextGrid = withContext(Dispatchers.Default) {
             val groups = groupMediaBy(results, effectiveGroupBy, folderSortOrder)
@@ -2014,9 +2040,20 @@ private fun SubmittedResultsContent(
                             },
                             contentType = { "search_list_row" }
                         ) { itemIndex ->
+                            val rowItem = group.items[itemIndex]
                             CompactMediaListRow(
-                                item = group.items[itemIndex],
-                                onOpen = { onOpenMedia(group.items[itemIndex]) },
+                                item = rowItem,
+                                onOpen = { onOpenMedia(rowItem) },
+                                matchCategories = if (searchSettings.showMatchBadges) {
+                                    resultsData.matchCategoriesByUri[rowItem.uri].orEmpty()
+                                } else {
+                                    emptySet()
+                                },
+                                ocrSnippet = if (searchSettings.showMatchBadges) {
+                                    resultsData.ocrSnippetsByUri[rowItem.uri]
+                                } else {
+                                    null
+                                },
                                 isDark = isDark
                             )
                         }
@@ -2120,6 +2157,8 @@ private fun SubmittedResultsContent(
 private fun CompactMediaListRow(
     item: MediaItem,
     onOpen: () -> Unit,
+    matchCategories: Set<SearchMatchCategory> = emptySet(),
+    ocrSnippet: String? = null,
     isDark: Boolean = false
 ) {
     val textColor = searchPrimaryTextColor(isDark)
@@ -2163,13 +2202,30 @@ private fun CompactMediaListRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val badgeSummary = remember(matchCategories) {
+                    if (matchCategories.isEmpty()) null
+                    else matchCategories.take(3).joinToString(" · ") { it.label }
+                }
                 Text(
-                    text = item.relativePath,
+                    text = if (badgeSummary != null) {
+                        "${item.relativePath} · $badgeSummary"
+                    } else {
+                        item.relativePath
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!ocrSnippet.isNullOrBlank()) {
+                    Text(
+                        text = ocrSnippet,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = textColor.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (item.isVideo) {
@@ -2279,8 +2335,9 @@ private fun hasSearchResultsChanged(old: SearchResultData, new: SearchResultData
         old.totalPhotosCount != new.totalPhotosCount ||
         old.totalVideosCount != new.totalVideosCount ||
         old.parsedSummary != new.parsedSummary ||
-        old.aiKnowledgeAnswer != new.aiKnowledgeAnswer ||
         old.dynamicChips != new.dynamicChips ||
+        old.matchCategoriesByUri != new.matchCategoriesByUri ||
+        old.ocrSnippetsByUri != new.ocrSnippetsByUri ||
         old.items.size != new.items.size
     ) {
         return true

@@ -32,6 +32,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -83,6 +85,9 @@ fun FilesScreen(
     isBackActive: Boolean = isVisible,
     externalRefreshNonce: Int = 0,
     scrollToTopNonce: Int = 0,
+    revealFilePath: String? = null,
+    revealFileNonce: Int = 0,
+    onConsumeRevealFile: () -> Unit = {},
     bottomContentPadding: Dp,
     onOpenMenu: () -> Unit,
     onGlobalNavigationVisibilityChanged: (Boolean) -> Unit,
@@ -194,6 +199,21 @@ fun FilesScreen(
         searchFilter = FileSearchFilter()
         contentSnippets = emptyMap()
         isContentSearching = false
+    }
+
+    var pendingScrollToFilePath by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(revealFileNonce, revealFilePath) {
+        if (revealFileNonce > 0 && !revealFilePath.isNullOrBlank()) {
+            val targetFile = File(revealFilePath)
+            val targetDir = targetFile.parentFile?.absolutePath ?: initialRoot
+            closeSearch()
+            if (targetFile.name.startsWith(".") && !globalShowHidden) {
+                globalShowHidden = true
+            }
+            pendingScrollToFilePath = targetFile.absolutePath
+            navigateToPath(targetDir)
+            onConsumeRevealFile()
+        }
     }
 
     var categoryCounts by remember {
@@ -377,6 +397,18 @@ fun FilesScreen(
 
     // Dedicated full-screen power tool destination
     var activeToolScreen by remember { mutableStateOf<FileExplorerToolScreen?>(null) }
+    var showDailyNoteDialog by remember { mutableStateOf(false) }
+    var showNewVaultNoteDialog by remember { mutableStateOf(false) }
+    var sidecarTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var activeMarkdownFile by remember { mutableStateOf<File?>(null) }
+    var vaultNoteCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isVisible, showDailyNoteDialog) {
+        if (isVisible) {
+            vaultNoteCount = withContext(Dispatchers.IO) {
+                com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+            }
+        }
+    }
     var treeInitialRoot by remember { mutableStateOf<String?>(null) }
     var convertInitialPaths by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -820,6 +852,11 @@ fun FilesScreen(
             passphraseTarget = entry to true
             return
         }
+        val lowerName = entry.name.lowercase(Locale.ROOT)
+        if (lowerName.endsWith(".md") || lowerName.endsWith(".markdown")) {
+            activeMarkdownFile = File(entry.path)
+            return
+        }
         when (FileExplorerHardening.resolveOpenStrategy(entry)) {
             FileOpenStrategy.GALLERY_VIEWER -> {
                 val targetUri = Uri.fromFile(File(entry.path)).toString()
@@ -1182,6 +1219,36 @@ fun FilesScreen(
                     fileGridState.scrollToItem(0)
                 }
             }
+            LaunchedEffect(pendingScrollToFilePath, groupedEntries, currentPath, viewMode, isLoading) {
+                val target = pendingScrollToFilePath ?: return@LaunchedEffect
+                val targetParent = File(target).parentFile?.absolutePath
+                if (targetParent != null && !currentPath.equals(targetParent, ignoreCase = true)) {
+                    return@LaunchedEffect
+                }
+                var lazyIndex = 0
+                var matchedEntry: FileEntry? = null
+                for (group in groupedEntries) {
+                    if (group.title != null) lazyIndex++
+                    val pos = group.entries.indexOfFirst { it.path.equals(target, ignoreCase = true) }
+                    if (pos >= 0) {
+                        lazyIndex += pos
+                        matchedEntry = group.entries[pos]
+                        break
+                    }
+                    lazyIndex += group.entries.size
+                }
+                if (matchedEntry != null) {
+                    if (viewMode == FileViewMode.LIST || viewMode == FileViewMode.COMPACT) {
+                        fileListState.scrollToItem(lazyIndex)
+                    } else {
+                        fileGridState.scrollToItem(lazyIndex)
+                    }
+                    selectedPaths = setOf(matchedEntry.path)
+                    pendingScrollToFilePath = null
+                } else if (!isLoading && isCurrentContentLoaded) {
+                    pendingScrollToFilePath = null
+                }
+            }
             val nonLandingBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
             ObserveScrollBusy("files_scroll") {
@@ -1321,6 +1388,7 @@ fun FilesScreen(
                             triggerRefresh(res.affectedPaths)
                         },
                         onDelete = { deleteTargets = listOf(entry) },
+                        onTagsAndNote = { sidecarTarget = entry },
                         onProperties = { propertiesTarget = entry },
                         onBookmarkToggled = { added ->
                             scope.launch {
@@ -1397,6 +1465,14 @@ fun FilesScreen(
                                     },
                                     onOpenRclone = {
                                         activeToolScreen = FileExplorerToolScreen.RCLONE
+                                    },
+                                    vaultNoteCount = vaultNoteCount,
+                                    onOpenVault = {
+                                        val vaultRoot = com.amresalehin.emregallery.pkm.KnowledgeVaultManager.resolveVaultRoot(context)
+                                        navigateToPath(vaultRoot.absolutePath, vaultRoot.absolutePath)
+                                    },
+                                    onOpenDailyNote = {
+                                        showDailyNoteDialog = true
                                     }
                                 )
                             }
@@ -1588,6 +1664,16 @@ fun FilesScreen(
                             createDialogIsFolder = false
                         }
                     )
+                    if (!isCurrentSaf) {
+                        DropdownMenuItem(
+                            text = { Text("New Vault Note") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                showNewMenu = false
+                                showNewVaultNoteDialog = true
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("New folder tab") },
                         leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null) },
@@ -1669,6 +1755,7 @@ fun FilesScreen(
                     .background(MaterialTheme.colorScheme.background)
                     .zIndex(5f)
             ) {
+        CompositionLocalProvider(LocalScreenBackActive provides isBackActive) {
         when (activeToolScreen) {
             FileExplorerToolScreen.DUPLICATES,
             FileExplorerToolScreen.ALIKE,
@@ -1834,6 +1921,7 @@ fun FilesScreen(
                     rootPath = toolScanRoot,
                     initialPaths = convertInitialPaths,
                     showHidden = showHidden,
+                    isVisible = isBackActive,
                     onOpenEntry = { entry ->
                         activeToolScreen = null
                         openEntry(entry)
@@ -1861,6 +1949,7 @@ fun FilesScreen(
                 )
             }
             null -> Unit
+        }
         }
             }
         }
@@ -1913,6 +2002,58 @@ fun FilesScreen(
             onCloseTab = { id -> closeTab(id) },
             onNewTab = { openNewTab() },
             onDismiss = { showTabSwitcher = false }
+        )
+    }
+
+    if (showDailyNoteDialog) {
+        DailyNoteQuickCaptureDialog(
+            onDismiss = { showDailyNoteDialog = false },
+            onSaved = {
+                scope.launch {
+                    vaultNoteCount = withContext(Dispatchers.IO) {
+                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showNewVaultNoteDialog) {
+        val vaultRoot = remember(context) {
+            com.amresalehin.emregallery.pkm.KnowledgeVaultManager.resolveVaultRoot(context)
+        }
+        val targetVaultDir = remember(currentPath, vaultRoot) {
+            val cur = File(currentPath)
+            if (cur.absolutePath.startsWith(vaultRoot.absolutePath)) cur else null
+        }
+        NewVaultNoteDialog(
+            targetDir = targetVaultDir,
+            onDismiss = { showNewVaultNoteDialog = false },
+            onCreated = { created ->
+                triggerRefresh(listOf(created.absolutePath))
+                activeMarkdownFile = created
+                scope.launch {
+                    vaultNoteCount = withContext(Dispatchers.IO) {
+                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+                    }
+                }
+            }
+        )
+    }
+
+    sidecarTarget?.let { entry ->
+        FileSidecarEditorDialog(
+            file = File(entry.path),
+            onDismiss = { sidecarTarget = null },
+            onSaved = { triggerRefresh(listOf(entry.path)) }
+        )
+    }
+
+    activeMarkdownFile?.let { mdFile ->
+        InAppMarkdownNoteDialog(
+            file = mdFile,
+            onDismiss = { activeMarkdownFile = null },
+            onSaved = { triggerRefresh(listOf(mdFile.absolutePath)) }
         )
     }
 
@@ -2138,7 +2279,7 @@ fun FilesScreen(
 }
 
 private enum class SingleFileAction {
-    OPEN, OPEN_IN_GANDER, OPEN_WITH, OPEN_IN_NEW_TAB, ANALYZE_TREE, CONVERT, INSPECT_HEX, RENAME, COPY, MOVE, COMPRESS, EXTRACT, ENCRYPT_DECRYPT, SHARE, BOOKMARK, PROPERTIES, DELETE
+    OPEN, OPEN_IN_GANDER, OPEN_WITH, OPEN_IN_NEW_TAB, ANALYZE_TREE, CONVERT, INSPECT_HEX, RENAME, COPY, MOVE, COMPRESS, EXTRACT, ENCRYPT_DECRYPT, SHARE, BOOKMARK, TAGS_AND_NOTE, PROPERTIES, DELETE
 }
 
 private fun handleSingleFileAction(
@@ -2160,6 +2301,7 @@ private fun handleSingleFileAction(
     onEncryptDecrypt: (Boolean) -> Unit,
     onExtractFinished: (FileOperationResult) -> Unit,
     onDelete: () -> Unit,
+    onTagsAndNote: () -> Unit,
     onProperties: () -> Unit,
     onBookmarkToggled: (Boolean) -> Unit,
     onMessage: (String) -> Unit,
@@ -2226,6 +2368,7 @@ private fun handleSingleFileAction(
                 onBookmarkToggled(added)
             }
         }
+        SingleFileAction.TAGS_AND_NOTE -> onTagsAndNote()
         SingleFileAction.PROPERTIES -> onProperties()
         SingleFileAction.DELETE -> onDelete()
     }
@@ -2426,7 +2569,10 @@ private fun FilesRootDashboard(
     onOpenStorageAccess: () -> Unit,
     onOpenTree: () -> Unit,
     onOpenConvert: () -> Unit,
-    onOpenRclone: () -> Unit
+    onOpenRclone: () -> Unit,
+    vaultNoteCount: Int = 0,
+    onOpenVault: () -> Unit = {},
+    onOpenDailyNote: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -2551,6 +2697,34 @@ private fun FilesRootDashboard(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("files_tool_saf")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CollectionTile(
+                        title = "Vault",
+                        count = if (vaultNoteCount > 0) "$vaultNoteCount ${if (vaultNoteCount == 1) "note" else "notes"}" else "Empty",
+                        icon = androidx.compose.material.icons.Icons.Outlined.FolderCopy,
+                        iconTint = MaterialTheme.colorScheme.onSurface,
+                        iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        onClick = onOpenVault,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("files_tool_vault")
+                    )
+                    CollectionTile(
+                        title = "Daily Note",
+                        count = "Quick capture",
+                        icon = androidx.compose.material.icons.Icons.Outlined.Edit,
+                        iconTint = MaterialTheme.colorScheme.onSurface,
+                        iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        onClick = onOpenDailyNote,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("files_tool_daily_note")
                     )
                 }
 
@@ -2808,6 +2982,13 @@ private fun FileItemOptionsMenu(
                     text = { Text("Pin / Unpin folder") },
                     leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
                     onClick = { onDismiss(); onAction(SingleFileAction.BOOKMARK) }
+                )
+            }
+            if (!entry.isDirectory) {
+                DropdownMenuItem(
+                    text = { Text("Tags & Note") },
+                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                    onClick = { onDismiss(); onAction(SingleFileAction.TAGS_AND_NOTE) }
                 )
             }
             DropdownMenuItem(

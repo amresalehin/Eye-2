@@ -55,6 +55,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -200,7 +202,6 @@ private fun VideoPickerHub(
     onBack: () -> Unit,
     onSelectUris: (List<Uri>) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -284,7 +285,7 @@ private fun VideoPickerHub(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(top = 132.dp, start = 24.dp, end = 24.dp),
+                    .padding(top = 76.dp, start = 24.dp, end = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -307,7 +308,7 @@ private fun VideoPickerHub(
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 130.dp,
+                    top = 76.dp,
                     bottom = 24.dp,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -417,91 +418,45 @@ private fun VideoPickerHub(
             }
         }
 
-        // Floating Pill Top Bar + Search Bar (matching Emre Gallery screen implementations)
-        Column(
+        // Single app-style floating search top bar with Back & Pick/Edit/Merge buttons inside it
+        PickerFloatingSearchBar(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = when {
+                selectedUris.isNotEmpty() -> "${selectedUris.size} selected · Search videos…"
+                galleryVideos.isEmpty() -> "Search videos…"
+                else -> "Search videos or folders…"
+            },
+            leadingIcon = Icons.AutoMirrored.Filled.ArrowBack,
+            leadingContentDescription = "Back",
+            onLeadingClick = onBack,
+            searchEnabled = galleryVideos.isNotEmpty(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = colors.surfaceContainerHigh,
-                tonalElevation = 4.dp,
-                shadowElevation = 8.dp,
-                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 4.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = colors.onSurface,
+            trailingContent = {
+                if (selectedUris.isNotEmpty()) {
+                    PickerBarActionPill(
+                        label = if (selectedUris.size > 1) "Merge (${selectedUris.size})" else "Edit",
+                        highlighted = true,
+                        icon = Icons.Default.Check,
+                        onClick = { onSelectUris(selectedUris.map(Uri::parse)) },
+                    )
+                } else {
+                    PickerBarActionPill(
+                        label = "Pick",
+                        highlighted = false,
+                        icon = Icons.Default.Add,
+                        onClick = {
+                            systemPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                             )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (selectedUris.isEmpty()) "Video Editor" else "${selectedUris.size} selected",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (selectedUris.isEmpty()) "Tap to edit · circle to merge" else "Tap Merge to combine",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (selectedUris.isNotEmpty()) {
-                        ToolboxPillChip(
-                            label = if (selectedUris.size > 1) "Merge (${selectedUris.size})" else "Edit",
-                            selected = true,
-                            icon = Icons.Default.Check,
-                            onClick = { onSelectUris(selectedUris.map(Uri::parse)) },
-                        )
-                    } else {
-                        ToolboxPillChip(
-                            label = "Pick",
-                            selected = false,
-                            icon = Icons.Default.Add,
-                            onClick = {
-                                systemPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                        )
-                    }
+                        },
+                    )
                 }
-            }
-            if (galleryVideos.isNotEmpty()) {
-                PeopleSheetSearchField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = "Search videos or folders...",
-                )
-            }
-        }
+            },
+        )
     }
 }
 
@@ -714,7 +669,7 @@ private fun VideoEditorStudio(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = cutoutPreviewBitmap != null || isProcessing) {
         when {
             cutoutPreviewBitmap != null -> {
                 cutoutPreviewBitmap?.recycle()
@@ -724,7 +679,6 @@ private fun VideoEditorStudio(
                 activeJob?.cancel()
                 isProcessing = false
             }
-            else -> onBack()
         }
     }
 
@@ -982,15 +936,12 @@ private fun VideoEditorStudio(
                     // Transparent floating transport scrubber + live Trim/Cut timeline indicator (matching ViewerVideoPlayer)
                     if (cutoutPreviewBitmap == null) {
                         val totalMs = (exoPlayer.duration.takeIf { it > 0L } ?: metadata.durationMs).coerceAtLeast(1L)
-                        val timeShadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.72f),
-                            offset = Offset(0f, 1.5f),
-                            blurRadius = 5f,
-                        )
+                        val controlContentColor = colors.onSurface
+                        val timeShadow = viewerTextShadow(controlContentColor)
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = Color.Transparent,
-                            contentColor = Color.White,
+                            contentColor = controlContentColor,
                             tonalElevation = 0.dp,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -1035,9 +986,9 @@ private fun VideoEditorStudio(
                                         modifier = Modifier.size(34.dp),
                                     ) {
                                         ShadowedViewerIcon(
-                                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Default.PlayArrow,
+                                            icon = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                                             contentDescription = if (isPlaying) "Pause" else "Play",
-                                            tint = Color.White,
+                                            tint = controlContentColor,
                                             modifier = Modifier.size(22.dp),
                                         )
                                     }
@@ -1048,7 +999,7 @@ private fun VideoEditorStudio(
                                             fontWeight = FontWeight.SemiBold,
                                             shadow = timeShadow,
                                         ),
-                                        color = Color.White,
+                                        color = controlContentColor,
                                     )
                                     Slider(
                                         value = (currentPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f),
@@ -1059,9 +1010,9 @@ private fun VideoEditorStudio(
                                             currentPositionMs = target
                                         },
                                         colors = SliderDefaults.colors(
-                                            thumbColor = Color.White,
-                                            activeTrackColor = Color.White,
-                                            inactiveTrackColor = Color.White.copy(alpha = 0.38f),
+                                            thumbColor = controlContentColor,
+                                            activeTrackColor = controlContentColor,
+                                            inactiveTrackColor = controlContentColor.copy(alpha = 0.38f),
                                         ),
                                         modifier = Modifier.weight(1f),
                                     )
@@ -1072,7 +1023,7 @@ private fun VideoEditorStudio(
                                             fontWeight = FontWeight.SemiBold,
                                             shadow = timeShadow,
                                         ),
-                                        color = Color.White.copy(alpha = 0.88f),
+                                        color = controlContentColor.copy(alpha = 0.82f),
                                     )
                                 }
                             }

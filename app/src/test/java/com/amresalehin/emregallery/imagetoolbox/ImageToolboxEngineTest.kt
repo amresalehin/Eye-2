@@ -1,6 +1,7 @@
 package com.amresalehin.emregallery.imagetoolbox
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -180,5 +181,219 @@ class ImageToolboxEngineTest {
         assertFalse(clean.hasChanges)
         val edited = clean.copy(adjustments = ImageAdjustments(preset = ImageFilterPreset.NOIR))
         assertTrue(edited.hasChanges)
+    }
+
+    @Test
+    fun normalizedCropRect_fitToAspect_preservesBoundsAtExtremeRatio() {
+        val fitted = NormalizedCropRect.FULL.fitToAspect(16f / 9f, 1000, 4000)
+        assertTrue(fitted.left >= 0f && fitted.right <= 1f)
+        assertTrue(fitted.top >= 0f && fitted.bottom <= 1f)
+        assertTrue(fitted.width >= NormalizedCropRect.MIN_SIZE)
+        assertTrue(fitted.height >= NormalizedCropRect.MIN_SIZE)
+    }
+
+    @Test
+    fun computeTargetDimensions_respectsPreventUpscale() {
+        val pctNoUpscale = ImageToolboxEngine.computeTargetDimensions(
+            800, 600,
+            ResizeConvertOptions(mode = ResizeMode.PERCENTAGE, scalePercent = 200, preventUpscale = true)
+        )
+        assertEquals(800 to 600, pctNoUpscale)
+
+        val dimLockedNoUpscale = ImageToolboxEngine.computeTargetDimensions(
+            800, 600,
+            ResizeConvertOptions(mode = ResizeMode.DIMENSIONS, widthPx = 1920, heightPx = 1080, lockAspectRatio = true, preventUpscale = true)
+        )
+        assertEquals(800 to 600, dimLockedNoUpscale)
+
+        val dimUnlockedNoUpscale = ImageToolboxEngine.computeTargetDimensions(
+            800, 600,
+            ResizeConvertOptions(mode = ResizeMode.DIMENSIONS, widthPx = 1920, heightPx = 400, lockAspectRatio = false, preventUpscale = true)
+        )
+        assertEquals(800 to 400, dimUnlockedNoUpscale)
+    }
+
+    @Test
+    fun encodeBitmap_jpegCompositesTransparencyOntoAlphaBackground() {
+        val transparent = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        transparent.eraseColor(Color.TRANSPARENT)
+        val jpegBytes = ImageToolboxEngine.encodeBitmap(transparent, OutputImageFormat.JPEG, 95, alphaBackgroundArgb = Color.WHITE)
+        val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+        assertNotNull(decoded)
+        val px = decoded!!.getPixel(16, 16)
+        assertTrue(Color.red(px) >= 250 && Color.green(px) >= 250 && Color.blue(px) >= 250)
+        decoded.recycle()
+        transparent.recycle()
+    }
+
+    @Test
+    fun compressToTargetSize_fallsBackLosslessToJpegAndTracksTargetMet() {
+        val src = createTestBitmap(200, 150)
+        val encoded = ImageToolboxEngine.compressToTargetSize(src, OutputImageFormat.PNG, targetSizeKb = 32)
+        assertEquals(OutputImageFormat.JPEG, encoded.format)
+        assertTrue(encoded.bytes.isNotEmpty())
+        assertTrue(encoded.targetMet)
+        assertTrue(encoded.bytes.size <= 32 * 1024)
+        src.recycle()
+    }
+
+    @Test
+    fun applyMarkupStrokes_interpolatesPixelateBrushAndHandlesSinglePointShapes() {
+        val src = Bitmap.createBitmap(120, 40, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 40) {
+            for (x in 0 until 120) {
+                src.setPixel(x, y, if ((x + y) % 2 == 0) Color.RED else Color.BLUE)
+            }
+        }
+        val strokes = listOf(
+            MarkupStroke(
+                tool = MarkupToolType.PIXELATE_BRUSH,
+                points = listOf(NormalizedPoint(0.05f, 0.5f), NormalizedPoint(0.95f, 0.5f)),
+                colorArgb = Color.BLACK,
+                widthFraction = 0.12f
+            ),
+            MarkupStroke(
+                tool = MarkupToolType.ARROW,
+                points = listOf(NormalizedPoint(0.5f, 0.5f)),
+                colorArgb = Color.GREEN
+            )
+        )
+        val out = ImageToolboxEngine.applyMarkupStrokes(src, strokes)
+        // Midpoint should be averaged (purple-ish) rather than untouched pure red/blue
+        val midPx = out.getPixel(60, 20)
+        assertTrue(Color.red(midPx) in 40..215 && Color.blue(midPx) in 40..215)
+        out.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun samplePixelColor_returnsExactHexForSolidBitmap() {
+        val red = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        red.eraseColor(Color.RED)
+        val swatch = ImageToolboxEngine.samplePixelColor(red, 0.5f, 0.5f)
+        assertEquals("#FF0000", swatch.hex)
+        red.recycle()
+    }
+
+    @Test
+    fun decodeFromBase64_subsamplesLargeImagesWhenMaxEdgeSpecified() {
+        val src = createTestBitmap(128, 128)
+        val dataUri = ImageToolboxEngine.encodeToBase64DataUri(src, OutputImageFormat.PNG, 100)
+        val decoded = ImageToolboxEngine.decodeFromBase64(dataUri, maxEdgePx = 32)
+        assertNotNull(decoded)
+        assertTrue(decoded!!.width <= 64 && decoded.height <= 64)
+        decoded.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun autoTrimSolidBorders_removesUniformPadding() {
+        val padded = Bitmap.createBitmap(100, 80, Bitmap.Config.ARGB_8888)
+        padded.eraseColor(Color.WHITE)
+        for (y in 20 until 60) {
+            for (x in 15 until 85) {
+                padded.setPixel(x, y, Color.BLUE)
+            }
+        }
+        val trimmed = ImageToolboxEngine.autoTrimSolidBorders(padded)
+        assertEquals(70, trimmed.width)
+        assertEquals(40, trimmed.height)
+        trimmed.recycle()
+        padded.recycle()
+    }
+
+    @Test
+    fun applyTransform_circleAndSquircleShapesMaskCornersTransparent() {
+        val src = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.RED)
+        for (shape in listOf(CropShape.CIRCLE, CropShape.SQUIRCLE, CropShape.ROUNDED)) {
+            val out = ImageToolboxEngine.applyTransform(src, TransformState(cropShape = shape))
+            assertEquals(0, Color.alpha(out.getPixel(0, 0)))
+            assertEquals(255, Color.alpha(out.getPixel(40, 40)))
+            out.recycle()
+        }
+        src.recycle()
+    }
+
+    @Test
+    fun applyAdjustmentsAndFilter_fadeLiftsBlackPoint() {
+        val black = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        black.eraseColor(Color.BLACK)
+        val out = ImageToolboxEngine.applyAdjustmentsAndFilter(
+            black,
+            ImageAdjustments(fade = 0.8f, shadows = 0.4f, highlights = -0.2f)
+        )
+        val px = out.getPixel(16, 16)
+        assertTrue(Color.red(px) >= 25 && Color.green(px) >= 25 && Color.blue(px) >= 25)
+        out.recycle()
+        black.recycle()
+    }
+
+    @Test
+    fun applyMarkupStrokes_blurBrushAndEraserRestoreOriginalPixels() {
+        val src = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.BLUE)
+        val strokes = listOf(
+            MarkupStroke(
+                tool = MarkupToolType.PEN,
+                points = listOf(NormalizedPoint(0.2f, 0.5f), NormalizedPoint(0.8f, 0.5f)),
+                colorArgb = Color.RED,
+                widthFraction = 0.1f
+            ),
+            MarkupStroke(
+                tool = MarkupToolType.ERASER,
+                points = listOf(NormalizedPoint(0.5f, 0.5f)),
+                colorArgb = Color.TRANSPARENT,
+                widthFraction = 0.15f
+            ),
+            MarkupStroke(
+                tool = MarkupToolType.BLUR_BRUSH,
+                points = listOf(NormalizedPoint(0.2f, 0.2f), NormalizedPoint(0.3f, 0.2f)),
+                colorArgb = Color.WHITE,
+                widthFraction = 0.1f
+            )
+        )
+        val out = ImageToolboxEngine.applyMarkupStrokes(src, strokes)
+        val centerPx = out.getPixel(40, 40)
+        assertEquals(Color.BLUE, centerPx)
+        out.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun applyWatermark_supportsImageLogoOverlay() {
+        val src = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.BLACK)
+        val logo = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        logo.eraseColor(Color.GREEN)
+        val out = ImageToolboxEngine.applyWatermark(
+            source = src,
+            options = WatermarkOptions(
+                text = "",
+                imageUri = "content://logo",
+                anchor = WatermarkAnchor.CENTER,
+                opacity = 1f,
+                imageScaleRatio = 0.3f
+            ),
+            watermarkBitmap = logo
+        )
+        val centerPx = out.getPixel(60, 60)
+        assertTrue(Color.green(centerPx) >= 240)
+        out.recycle()
+        logo.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun splitImageGrid_producesExactTileCountAndCoversFullBounds() {
+        val src = createTestBitmap(100, 75)
+        val tiles = ImageToolboxEngine.splitImageGrid(src, GridSplitOptions(rows = 2, cols = 3))
+        assertEquals(6, tiles.size)
+        val firstRowWidth = tiles[0].width + tiles[1].width + tiles[2].width
+        val firstColHeight = tiles[0].height + tiles[3].height
+        assertEquals(100, firstRowWidth)
+        assertEquals(75, firstColHeight)
+        tiles.forEach { it.recycle() }
+        src.recycle()
     }
 }

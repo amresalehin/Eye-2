@@ -1,25 +1,18 @@
 package com.amresalehin.emregallery.data
 
 import android.content.Context
-import android.location.Address
 import android.location.Geocoder
 import android.net.Uri
-import android.os.Build
 import android.util.Log
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.amresalehin.emregallery.ai.AiMediaAnalysis
 import com.amresalehin.emregallery.ai.AiMetadataStore
-import com.amresalehin.emregallery.ai.CustomAiClient
-import com.amresalehin.emregallery.data.preferences.AiPreferencesManager
 import com.amresalehin.emregallery.face.FaceClusterStore
 import com.amresalehin.emregallery.face.FaceRecognitionSettings
 import com.amresalehin.emregallery.face.PersonMediaIndex
 import com.amresalehin.emregallery.face.PersonSummary
 import com.amresalehin.emregallery.ocr.TesseractOcr
 import com.amresalehin.emregallery.semantic.ClipOnnxEngine
-import com.amresalehin.emregallery.semantic.MediaKnowledgeDocumentBuilder
 import com.amresalehin.emregallery.semantic.MediaKnowledgeEmbedder
-import com.amresalehin.emregallery.semantic.KnowledgeSearchHit
 import com.amresalehin.emregallery.semantic.MediaKnowledgeStore
 import com.amresalehin.emregallery.semantic.SemanticEmbeddingStore
 import com.amresalehin.emregallery.semantic.SemanticIndexingSettings
@@ -28,6 +21,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -161,7 +156,8 @@ data class SearchFilterState(
     val faceFilter: FaceFilter = FaceFilter.ALL,
     val aiFilter: AiFilter = AiFilter.ALL,
     val selectedAiCollection: String? = null,
-    val selectedColor: String? = null
+    val selectedColor: String? = null,
+    val vaultOnly: Boolean = false
 ) {
     val isDefault: Boolean
         get() = mediaType == MediaTypeFilter.ALL &&
@@ -176,7 +172,8 @@ data class SearchFilterState(
                 faceFilter == FaceFilter.ALL &&
                 aiFilter == AiFilter.ALL &&
                 selectedAiCollection == null &&
-                selectedColor == null
+                selectedColor == null &&
+                !vaultOnly
 
     val activeFilterCount: Int
         get() {
@@ -194,6 +191,7 @@ data class SearchFilterState(
             if (aiFilter != AiFilter.ALL) count++
             if (selectedAiCollection != null) count++
             if (selectedColor != null) count++
+            if (vaultOnly) count++
             return count
         }
 }
@@ -361,8 +359,6 @@ object PlaceLocationResolver {
         return getCachedPlace(uri)
     }
 
-    fun getAllCachedPlaceNames(): Set<String> = placeToUrisCache.keys.toSet()
-
     /**
      * Returns all known place names across both reverse-geocoded places and user-defined custom places.
      */
@@ -414,8 +410,6 @@ class SearchEngine(private val context: Context) {
     private val exifCache get() = ExifMetadataCache.getInstance(appContext)
     private val semanticStore get() = SemanticEmbeddingStore.getInstance(appContext)
     private val knowledgeStore get() = MediaKnowledgeStore.getInstance(appContext)
-    private val aiPrefs = AiPreferencesManager(appContext)
-    private val aiClient = CustomAiClient()
 
     private inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> =
         try {
@@ -429,6 +423,16 @@ class SearchEngine(private val context: Context) {
     companion object {
         private const val MAX_DISCOVERY_GEOCODE_LOOKUPS = 15
         private val WHITESPACE_REGEX = Regex("\\s+")
+
+        internal fun normalizeSemanticSimilarity(
+            sim: Float,
+            minSim: Float,
+            maxExpectedSim: Float
+        ): Float {
+            if (!sim.isFinite()) return 0f
+            val span = (maxExpectedSim - minSim).coerceAtLeast(0.05f)
+            return ((sim - minSim) / span).coerceIn(0f, 1f)
+        }
 
         fun clearDiscoveryCache() {
             lastDiscoveryData = null
@@ -559,7 +563,7 @@ class SearchEngine(private val context: Context) {
         val visiblePhotoUris = photoMedia.map { it.uri }.distinct()
         // Photo counts are optional display metadata only; they never determine
         // whether a face-card person is included in Search discovery.
-        val personPhotoCounts = runCatching {
+        val personPhotoCounts = runCatchingNonCancellation {
             faceStore.personMediaIndex(faceEngineId, visiblePhotoUris)
         }.onFailure { error ->
             Log.w(SEARCH_ENGINE_TAG, "Unable to calculate optional People photo counts", error)
@@ -1261,8 +1265,8 @@ class SearchEngine(private val context: Context) {
         sortOrder: String = "date_desc",
         mediaByUri: Map<String, MediaItem>? = null,
         faceEngineId: String = FaceRecognitionSettings.getActiveEngine(context),
-        useAiQueryTranslation: Boolean = false,
-        includeHeavyEnrichment: Boolean = true
+        includeHeavyEnrichment: Boolean = true,
+        searchSettings: SearchSettings = SearchSettings()
     ): SearchResultData = withContext(Dispatchers.Default) {
         val q = query.trim()
         val now = System.currentTimeMillis()
@@ -1304,7 +1308,7 @@ class SearchEngine(private val context: Context) {
         } else {
             NaturalLanguageKnownEntities()
         }
-        val nlResult = if (rawParsedQuery.freeTextQuery.isNotBlank()) {
+        val nlResult = if (searchSettings.naturalLanguageParsingEnabled && rawParsedQuery.freeTextQuery.isNotBlank()) {
             NaturalLanguageQueryParser.parse(
                 freeText = rawParsedQuery.freeTextQuery,
                 nowMillis = now,
@@ -1335,27 +1339,76 @@ class SearchEngine(private val context: Context) {
             val ai: Map<String, AiMediaAnalysis>,
             val ocr: Set<String>,
             val semantic: Map<String, Float>,
-            val knowledge: Map<String, KnowledgeSearchHit>
+            val knowledge: Map<String, Float>
         )
+        val allowFuzzy = includeHeavyEnrichment && searchSettings.fuzzyMatchingEnabled
+        val activeSemanticProfile = SemanticIndexingSettings.getSelectedProfile(context)
+        val preFilteredVectorCandidateUris: Set<String>? = if (
+            includeHeavyEnrichment &&
+            (searchSettings.includeVisualSemantic || searchSettings.includeKnowledgeSemantic) &&
+            (freeText.isNotBlank() || semanticQuery.isNotBlank())
+        ) {
+            var seq = media.asSequence().filterNot { it.isTrashed }
+            seq = when (filter.mediaType) {
+                MediaTypeFilter.ALL -> seq
+                MediaTypeFilter.PHOTOS -> seq.filterNot { it.isVideo || isGif(it) }
+                MediaTypeFilter.VIDEOS -> seq.filter { it.isVideo }
+                MediaTypeFilter.GIFS -> seq.filter { isGif(it) }
+            }
+            if (filter.favoritesOnly) {
+                seq = seq.filter { it.uri in favourites }
+            }
+            seq = when (val time = filter.timeRange) {
+                is TimeRangeFilter.AllTime -> seq
+                is TimeRangeFilter.Last30Days -> {
+                    val thirtyDaysAgo = now - 30L * 24 * 60 * 60 * 1000L
+                    seq.filter { getItemTimestamp(it) >= thirtyDaysAgo }
+                }
+                is TimeRangeFilter.Last90Days -> {
+                    val ninetyDaysAgo = now - 90L * 24 * 60 * 60 * 1000L
+                    seq.filter { getItemTimestamp(it) >= ninetyDaysAgo }
+                }
+                is TimeRangeFilter.Custom -> seq.filter {
+                    val t = getItemTimestamp(it)
+                    t in time.startMillis..time.endMillis
+                }
+            }
+            if (filter.selectedAlbumId != null) {
+                if (filter.selectedAlbumId.startsWith("folder:")) {
+                    val folderPath = filter.selectedAlbumId.removePrefix("folder:").trim().trim('/')
+                    seq = seq.filter { item ->
+                        val itemPath = item.relativePath.trim().trim('/')
+                        if (folderPath.isBlank()) itemPath.isBlank()
+                        else itemPath.equals(folderPath, ignoreCase = true) ||
+                            itemPath.startsWith("$folderPath/", ignoreCase = true)
+                    }
+                } else {
+                    val album = customAlbums.find { it.id == filter.selectedAlbumId }
+                    seq = if (album != null) seq.filter { it.uri in album.mediaUris } else emptySequence()
+                }
+            }
+            seq.map { it.uri }.toHashSet()
+        } else {
+            null
+        }
         val indexHits = if (freeText.isBlank() && semanticQuery.isBlank()) {
             QueryIndexHits(ai = emptyMap(), ocr = emptySet(), semantic = emptyMap(), knowledge = emptyMap())
         } else {
             coroutineScope {
                 val ai = async(Dispatchers.IO) {
-                    if (freeText.isBlank()) emptyMap()
-                    else try { aiStore.searchCompleted(freeText, allowFuzzy = includeHeavyEnrichment) }
+                    if (!searchSettings.includeAiMetadata || freeText.isBlank()) emptyMap()
+                    else try { aiStore.searchCompleted(freeText, allowFuzzy = allowFuzzy) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; runCatching { android.util.Log.w("SearchEngine", "Suppressed exception: ${e.message}", e) }; emptyMap() }
                 }
                 val ocr = async(Dispatchers.IO) {
-                    if (freeText.isBlank()) emptySet()
-                    else try { TesseractOcr.searchCachedResults(context, freeText, allowFuzzy = includeHeavyEnrichment) }
+                    if (!searchSettings.includeOcrText || freeText.isBlank()) emptySet()
+                    else try { TesseractOcr.searchCachedResults(context, freeText, allowFuzzy = allowFuzzy) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; runCatching { android.util.Log.w("SearchEngine", "Suppressed exception: ${e.message}", e) }; emptySet() }
                 }
-                val activeSemanticProfile = SemanticIndexingSettings.getSelectedProfile(context)
                 val semantic = async(Dispatchers.IO) {
-                    if (!includeHeavyEnrichment || semanticQuery.isBlank() || !SemanticModelManager.isInstalled(context, activeSemanticProfile)) {
+                    if (!searchSettings.includeVisualSemantic || !includeHeavyEnrichment || semanticQuery.isBlank() || !SemanticModelManager.isInstalled(context, activeSemanticProfile)) {
                         emptyMap()
                     } else {
                         try {
@@ -1363,7 +1416,9 @@ class SearchEngine(private val context: Context) {
                             if (textVec != null) {
                                 semanticStore.searchSimilar(
                                     queryEmbedding = textVec,
+                                    candidateUris = preFilteredVectorCandidateUris,
                                     minSimilarity = activeSemanticProfile.visionMinSimilarity,
+                                    limit = Int.MAX_VALUE,
                                     modelId = activeSemanticProfile.visionModelId
                                 ).associate { it.mediaUri to it.similarity }
                             } else emptyMap()
@@ -1381,7 +1436,7 @@ class SearchEngine(private val context: Context) {
                 }
                 val knowledge = async(Dispatchers.IO) {
                     val kbQuery = semanticQuery.ifBlank { freeText }
-                    if (!includeHeavyEnrichment || kbQuery.isBlank() || !SemanticModelManager.isKnowledgeModelInstalled(context, activeSemanticProfile)) {
+                    if (!searchSettings.includeKnowledgeSemantic || !includeHeavyEnrichment || kbQuery.isBlank() || !SemanticModelManager.isKnowledgeModelInstalled(context, activeSemanticProfile)) {
                         emptyMap()
                     } else {
                         try {
@@ -1389,9 +1444,11 @@ class SearchEngine(private val context: Context) {
                             if (qVec != null) {
                                 knowledgeStore.searchSimilar(
                                     queryEmbedding = qVec,
+                                    candidateUris = preFilteredVectorCandidateUris,
                                     minSimilarity = activeSemanticProfile.knowledgeMinSimilarity,
+                                    limit = Int.MAX_VALUE,
                                     modelId = activeSemanticProfile.knowledgeModelId
-                                ).associateBy { it.mediaUri }
+                                ).associate { it.mediaUri to it.similarity }
                             } else emptyMap()
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -1416,26 +1473,37 @@ class SearchEngine(private val context: Context) {
         val aiQueryMatches = indexHits.ai
         val ocrMatchUris = indexHits.ocr
         val semanticScoresByUri = indexHits.semantic
-        val knowledgeHitsByUri = indexHits.knowledge
-        val knowledgeScoresByUri = knowledgeHitsByUri.mapValues { it.value.similarity }
+        val knowledgeScoresByUri = indexHits.knowledge
         val freeTextLower = freeText.lowercase(Locale.ROOT)
-        val coreMatchScores = if (freeText.isBlank()) emptyMap() else {
+        fun matchesTextQuery(candidate: String, queryText: String): Boolean {
+            if (candidate.contains(queryText, ignoreCase = true)) return true
+            return allowFuzzy && FuzzySearchMatcher.matches(candidate, queryText)
+        }
+        val coreMatchScores = if (!searchSettings.includeFilenameAndFolder || freeText.isBlank()) emptyMap() else {
             media.asSequence().mapNotNull { item ->
-                val score = computeCoreMatchScore(item, freeTextLower, allowFuzzy = includeHeavyEnrichment)
+                val score = computeCoreMatchScore(item, freeTextLower, allowFuzzy = allowFuzzy)
                 if (score > 0) item.uri to score else null
             }.toMap()
         }
         val customMetadataMatchUris = if (freeText.isBlank()) emptySet() else {
-            (customTagsMap.entries.asSequence() + customPeopleMap.entries.asSequence())
-                .filter { (_, values) -> values.any { FuzzySearchMatcher.matches(it, freeText) } }
-                .map { it.key }
-                .toSet()
+            val out = HashSet<String>()
+            if (searchSettings.includeAlbumsAndTags) {
+                customTagsMap.entries.asSequence()
+                    .filter { (_, values) -> values.any { matchesTextQuery(it, freeText) } }
+                    .forEach { out.add(it.key) }
+            }
+            if (searchSettings.includePeopleAndFaces) {
+                customPeopleMap.entries.asSequence()
+                    .filter { (_, values) -> values.any { matchesTextQuery(it, freeText) } }
+                    .forEach { out.add(it.key) }
+            }
+            out
         }
-        val facePersonMatchUris: Set<String> = if (freeText.isBlank() || visibleNamedPeople.isEmpty()) {
+        val facePersonMatchUris: Set<String> = if (!searchSettings.includePeopleAndFaces || freeText.isBlank() || visibleNamedPeople.isEmpty()) {
             emptySet()
         } else {
             val matchedIds = visibleNamedPeople
-                .filter { FuzzySearchMatcher.matches(it.displayName, freeText) }
+                .filter { matchesTextQuery(it.displayName, freeText) }
                 .map { it.id }
                 .toSet()
             if (matchedIds.isEmpty()) {
@@ -1443,18 +1511,18 @@ class SearchEngine(private val context: Context) {
             } else {
                 withContext(Dispatchers.IO) {
                     runCatchingNonCancellation {
-                        val allPhotoUris = media.asSequence()
-                            .filterNot { it.isTrashed || it.isVideo }
+                        val eligibleFaceUris = media.asSequence()
+                            .filterNot { it.isTrashed || (!searchSettings.includeVideoFaces && it.isVideo) }
                             .map { it.uri }
                             .distinct()
                             .toList()
-                        val idx = faceStore.personMediaIndex(faceEngineId, allPhotoUris)
+                        val idx = faceStore.personMediaIndex(faceEngineId, eligibleFaceUris)
                         matchedIds.flatMapTo(HashSet()) { id -> idx[id]?.mediaUris.orEmpty() }
                     }.getOrDefault(emptySet())
                 }
             }
         }
-        val noteMatchUris: Set<String> = if (freeText.isBlank()) {
+        val noteMatchUris: Set<String> = if (!searchSettings.includeNotes || freeText.isBlank()) {
             emptySet()
         } else {
             withContext(Dispatchers.IO) {
@@ -1463,7 +1531,7 @@ class SearchEngine(private val context: Context) {
                 }.getOrDefault(emptySet())
             }
         }
-        val freeTextColorKey: String? = if (freeText.isBlank()) null else {
+        val freeTextColorKey: String? = if (!searchSettings.includeColors || freeText.isBlank()) null else {
             MediaColorPaletteStore.normalizeColorKey(freeText)
         }
         val colorMatchUris: Set<String> = if (freeTextColorKey == null) {
@@ -1473,9 +1541,11 @@ class SearchEngine(private val context: Context) {
                 runCatchingNonCancellation {
                     val store = MediaColorPaletteStore.getInstance(context)
                     var hits = store.getUrisForColor(freeTextColorKey)
-                    if (hits.isEmpty() && includeHeavyEnrichment) {
-                        // Lazily extract palettes for a bounded recent slice so color search works out of the box.
-                        for (item in media.asSequence().filterNot { it.isTrashed }.take(120)) {
+                    if (includeHeavyEnrichment) {
+                        // Extract palettes across all uncached non-trashed media with cooperative cancellation.
+                        for (item in media) {
+                            currentCoroutineContext().ensureActive()
+                            if (item.isTrashed) continue
                             if (store.getCachedPalette(item.uri) == null) {
                                 store.getOrExtractPalette(context, item)
                             }
@@ -1486,7 +1556,7 @@ class SearchEngine(private val context: Context) {
                 }.getOrDefault(emptySet())
             }
         }
-        val customPlaceMatchUris: Set<String> = if (freeText.isBlank()) {
+        val customPlaceMatchUris: Set<String> = if (!searchSettings.includePlaces || freeText.isBlank()) {
             emptySet()
         } else {
             val matchedCustomPlaces = CustomPlaceStore.getInstance(context).searchByName(freeText)
@@ -1508,7 +1578,7 @@ class SearchEngine(private val context: Context) {
                 }
             }
         }
-        val cachedPlaceMatchUris: Set<String> = if (freeText.isBlank()) {
+        val cachedPlaceMatchUris: Set<String> = if (!searchSettings.includePlaces || freeText.isBlank()) {
             emptySet()
         } else {
             PlaceLocationResolver.hydrateFromDisk(context)
@@ -1516,16 +1586,19 @@ class SearchEngine(private val context: Context) {
             PlaceLocationResolver.searchCachedPlaces(freeText).values.forEach { out.addAll(it) }
             out
         }
-        val customAlbumMatchUris: Set<String> = if (freeText.isBlank()) {
+        val customAlbumMatchUris: Set<String> = if (!searchSettings.includeAlbumsAndTags || freeText.isBlank()) {
             emptySet()
         } else {
             val out = HashSet<String>()
             customAlbums.asSequence()
-                .filter { FuzzySearchMatcher.matches(it.name, freeText) }
+                .filter { matchesTextQuery(it.name, freeText) }
                 .forEach { out.addAll(it.mediaUris) }
             out
         }
-        val nonTrashSource = if (freeText.isBlank()) {
+        val hasRankingQuery = freeText.isNotBlank() ||
+            semanticScoresByUri.isNotEmpty() ||
+            knowledgeScoresByUri.isNotEmpty()
+        val nonTrashSource = if (!hasRankingQuery) {
             media
         } else {
             val matchingUris = LinkedHashSet<String>()
@@ -1606,17 +1679,17 @@ class SearchEngine(private val context: Context) {
                 val personName = filter.selectedPersonId.removePrefix("name:")
                 candidateList = candidateList.filter { customPeopleMap[it.uri]?.contains(personName) == true }
             } else {
-                val visiblePhotoUris = candidateList.asSequence()
-                    .filterNot { it.isVideo }
+                val eligiblePersonUris = candidateList.asSequence()
+                    .filterNot { !searchSettings.includeVideoFaces && it.isVideo }
                     .map { it.uri }
                     .distinct()
                     .toList()
-                val personUris = runCatching {
-                    faceStore.personMediaIndex(faceEngineId, visiblePhotoUris)[filter.selectedPersonId]
+                val personUris = runCatchingNonCancellation {
+                    faceStore.personMediaIndex(faceEngineId, eligiblePersonUris)[filter.selectedPersonId]
                         ?.mediaUris
                         .orEmpty()
                 }.getOrDefault(emptySet())
-                candidateList = candidateList.filter { !it.isVideo && it.uri in personUris }
+                candidateList = candidateList.filter { (searchSettings.includeVideoFaces || !it.isVideo) && it.uri in personUris }
             }
         }
 
@@ -1648,8 +1721,9 @@ class SearchEngine(private val context: Context) {
                     runCatchingNonCancellation {
                         val store = MediaColorPaletteStore.getInstance(context)
                         var uris = store.getUrisForColor(targetColorKey)
-                        if (uris.isEmpty()) {
-                            for (item in candidateList.take(160)) {
+                        if (includeHeavyEnrichment) {
+                            for (item in candidateList) {
+                                currentCoroutineContext().ensureActive()
                                 if (store.getCachedPalette(item.uri) == null) {
                                     store.getOrExtractPalette(context, item)
                                 }
@@ -1667,7 +1741,7 @@ class SearchEngine(private val context: Context) {
         val targetTag = filter.selectedTag
         if (targetTag != null) {
             val aiMatchedUris = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingNonCancellation {
                     val matched = HashSet<String>()
                     aiStore.getAllCompleted().forEach { (uri, analysis) ->
                         if (analysis.tags.any { MetadataNameNormalizer.tagPathMatches(it, targetTag, includeDescendants = true) }) {
@@ -1696,7 +1770,7 @@ class SearchEngine(private val context: Context) {
                 locationCache.prepareForMediaLocationPermission(context)
                 locationCache.scanMediaBatch(context, candidateList)
                 val locs = locationCache.loadAll()
-                val unified = runCatching {
+                val unified = runCatchingNonCancellation {
                     com.amresalehin.emregallery.metadata.UnifiedMetadataStore.getInstance(context).mediaUrisWithGps()
                 }.getOrDefault(emptySet())
                 locs to unified
@@ -1716,7 +1790,7 @@ class SearchEngine(private val context: Context) {
             OcrTextFilter.ALL -> candidateList
             OcrTextFilter.HAS_TEXT -> {
                 val urisWithText = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         com.amresalehin.emregallery.ocr.OcrResultStore.get(context).mediaUrisWithText()
                     }.getOrDefault(emptySet())
                 }
@@ -1724,7 +1798,7 @@ class SearchEngine(private val context: Context) {
             }
             OcrTextFilter.NO_TEXT -> {
                 val urisWithText = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         com.amresalehin.emregallery.ocr.OcrResultStore.get(context).mediaUrisWithText()
                     }.getOrDefault(emptySet())
                 }
@@ -1737,7 +1811,7 @@ class SearchEngine(private val context: Context) {
             FaceFilter.ALL -> candidateList
             FaceFilter.HAS_FACE -> {
                 val mediaWithFaces = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         faceStore.getMediaUrisWithFaces(faceEngineId)
                     }.getOrDefault(emptySet())
                 }
@@ -1747,7 +1821,7 @@ class SearchEngine(private val context: Context) {
             }
             FaceFilter.NO_FACE -> {
                 val mediaWithFaces = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         faceStore.getMediaUrisWithFaces(faceEngineId)
                     }.getOrDefault(emptySet())
                 }
@@ -1763,7 +1837,7 @@ class SearchEngine(private val context: Context) {
             filter.selectedAiCollection != null || filter.aiFilter != AiFilter.ALL
         ) {
             withContext(Dispatchers.IO) {
-                runCatching { aiStore.getAllCompleted() }.getOrDefault(emptyMap())
+                runCatchingNonCancellation { aiStore.getAllCompleted() }.getOrDefault(emptyMap())
             }
         } else {
             emptyMap()
@@ -1796,13 +1870,12 @@ class SearchEngine(private val context: Context) {
             )
         }
 
-        val activeSemanticProfile = SemanticIndexingSettings.getSelectedProfile(context)
-        val matchedList = if (freeText.isBlank()) {
+        val matchedList = if (!hasRankingQuery) {
             candidateList
         } else {
             val scoredItems = candidateList.mapNotNull { item ->
                 val coreScore = coreMatchScores[item.uri] ?: 0
-                val enrichmentScore = computeMatchScore(
+                val enrichmentScore = if (freeText.isBlank()) 0 else computeMatchScore(
                     item = item,
                     query = freeText,
                     customAlbums = customAlbums,
@@ -1810,17 +1883,27 @@ class SearchEngine(private val context: Context) {
                     customPeopleMap = customPeopleMap,
                     aiAnalysis = aiQueryMatches[item.uri],
                     ocrMatched = item.uri in ocrMatchUris,
-                    facePersonMatched = item.uri in facePersonMatchUris
+                    facePersonMatched = item.uri in facePersonMatchUris,
+                    searchSettings = searchSettings,
+                    allowFuzzy = allowFuzzy
                 )
                 val semanticSim = semanticScoresByUri[item.uri]
                 val semanticScore = if (semanticSim != null) {
-                    val base = (activeSemanticProfile.visionMinSimilarity - 0.03f).coerceAtLeast(0f)
-                    ((semanticSim - base).coerceAtLeast(0.01f) * 360f).toInt().coerceAtLeast(15)
+                    val norm = normalizeSemanticSimilarity(
+                        sim = semanticSim,
+                        minSim = activeSemanticProfile.visionMinSimilarity,
+                        maxExpectedSim = activeSemanticProfile.visionMaxExpectedSimilarity
+                    )
+                    (20f + norm * 95f).toInt()
                 } else 0
                 val knowledgeSim = knowledgeScoresByUri[item.uri]
                 val knowledgeScore = if (knowledgeSim != null) {
-                    val base = (activeSemanticProfile.knowledgeMinSimilarity - 0.03f).coerceAtLeast(0f)
-                    ((knowledgeSim - base).coerceAtLeast(0.01f) * 320f).toInt().coerceAtLeast(20)
+                    val norm = normalizeSemanticSimilarity(
+                        sim = knowledgeSim,
+                        minSim = activeSemanticProfile.knowledgeMinSimilarity,
+                        maxExpectedSim = activeSemanticProfile.knowledgeMaxExpectedSimilarity
+                    )
+                    (25f + norm * 95f).toInt()
                 } else 0
                 val noteScore = if (item.uri in noteMatchUris) 85 else 0
                 val colorScore = if (item.uri in colorMatchUris) 55 else 0
@@ -1873,6 +1956,7 @@ class SearchEngine(private val context: Context) {
             }
         } else {
             when (sortOrder) {
+                "relevance" -> matchedList
                 "date_taken_asc", "date_asc" ->
                     matchedList.sortedWith(compareBy<MediaItem>({ if (it.dateTakenMillis > 0) it.dateTakenMillis else it.dateAddedSeconds * 1000L }, { it.id }))
                 "date_added_asc" ->
@@ -1894,15 +1978,15 @@ class SearchEngine(private val context: Context) {
             }
         }
 
-        // When visual semantic search produced matches and no explicit sort override was set,
-        // preserve relevance ranking so the best visual matches surface at the top.
+        // Preserve relevance ranking for text/semantic queries when no explicit sort override
+        // was set and `preferRelevanceSort` is enabled in Search Settings.
         val isDefaultSortOrder = sortOrder == "date_desc" || sortOrder == "date_taken_desc"
         val effectiveSortedList = if (
             inlineSort == null &&
             sortMode == null &&
             isDefaultSortOrder &&
-            (semanticScoresByUri.isNotEmpty() || knowledgeScoresByUri.isNotEmpty()) &&
-            freeText.isNotBlank()
+            hasRankingQuery &&
+            (searchSettings.preferRelevanceSort || semanticScoresByUri.isNotEmpty() || knowledgeScoresByUri.isNotEmpty())
         ) {
             matchedList
         } else {
@@ -1911,78 +1995,8 @@ class SearchEngine(private val context: Context) {
 
         val finalList = parsedQuery.limitOverride?.let { effectiveSortedList.take(it) } ?: effectiveSortedList
 
-        // Layer 3 (NotebookLM-style Grounded Knowledge Q&A): runs ONLY when the user
-        // explicitly toggles the AI sparkle button ON in the search bar.
-        // Grounds the answer strictly in the top retrieved MediaKnowledgeDocuments from
-        // the full-MediaStore vector/hybrid index.
-        var groundedKnowledgeAnswer: String? = null
-        var rankedFinalList = finalList
-        if (
-            useAiQueryTranslation &&
-            q.isNotBlank() &&
-            !rawParsedQuery.hasStructuredOperators
-        ) {
-            val aiConfig = runCatchingNonCancellation { withContext(Dispatchers.IO) { aiPrefs.currentConfig() } }.getOrNull()
-            if (aiConfig != null && aiConfig.enabled && aiConfig.isConfigured) {
-                val topCandidates = rankedFinalList.take(24)
-                if (topCandidates.isNotEmpty()) {
-                    val storedDocs = withContext(Dispatchers.IO) {
-                        runCatchingNonCancellation { knowledgeStore.getDocumentTexts(topCandidates.map { it.uri }) }
-                            .getOrDefault(emptyMap())
-                    }
-                    val retrievedDocs = topCandidates.map { item ->
-                        val baseText = storedDocs[item.uri] ?: MediaKnowledgeDocumentBuilder.build(
-                            item = item,
-                            placeName = PlaceLocationResolver.getCachedEffectivePlace(context, item.uri),
-                            peopleNames = customPeopleMap[item.uri].orEmpty(),
-                            albumNames = customAlbums.filter { item.uri in it.mediaUris }.map { it.name },
-                            customTags = customTagsMap[item.uri].orEmpty(),
-                            isFavorite = item.uri in favourites,
-                            aiAnalysis = aiQueryMatches[item.uri]
-                        ).fullText
-                        val matchedChunk = knowledgeHitsByUri[item.uri]?.matchedChunkText?.trim().orEmpty()
-                        val enrichedText = if (matchedChunk.isNotBlank() && !baseText.take(1200).contains(matchedChunk)) {
-                            val headerLine = baseText.lineSequence().firstOrNull().orEmpty()
-                            val rest = baseText.removePrefix(headerLine).trim()
-                            buildString {
-                                if (headerLine.isNotBlank()) append(headerLine).append('\n')
-                                append("Matched excerpt: ").append(matchedChunk)
-                                if (rest.isNotBlank()) append('\n').append(rest)
-                            }
-                        } else {
-                            baseText
-                        }
-                        item.uri to enrichedText
-                    }
-                    val graphContext = ""
-                    val kbAnswer = runCatchingNonCancellation {
-                        aiClient.answerFromMediaKnowledge(
-                            query = q,
-                            retrievedDocuments = retrievedDocs,
-                            config = aiConfig,
-                            totalMatchingCount = rankedFinalList.size,
-                            graphContext = graphContext
-                        ).getOrNull()
-                    }.getOrNull()
-                    if (kbAnswer != null) {
-                        if (kbAnswer.answer.isNotBlank()) {
-                            groundedKnowledgeAnswer = kbAnswer.answer
-                        }
-                        if (kbAnswer.matchingUris.isNotEmpty()) {
-                            val rankedLookup = rankedFinalList.associateBy { it.uri }
-                            val boosted = kbAnswer.matchingUris.distinct().mapNotNull(rankedLookup::get)
-                            if (boosted.isNotEmpty()) {
-                                val boostedSet = boosted.mapTo(HashSet()) { it.uri }
-                                rankedFinalList = boosted + rankedFinalList.filterNot { it.uri in boostedSet }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         // Extract dynamic entity chips strictly present in the CURRENT result set!
-        val dynamicChipLocations = if (CustomPlaceStore.getInstance(context).getPlaces().isNotEmpty() && rankedFinalList.isNotEmpty()) {
+        val dynamicChipLocations = if (CustomPlaceStore.getInstance(context).getPlaces().isNotEmpty() && finalList.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 runCatchingNonCancellation { locationCache.loadAll() }.getOrDefault(emptyMap())
             }
@@ -1990,7 +2004,7 @@ class SearchEngine(private val context: Context) {
             emptyMap()
         }
         val dynamicChips = extractDynamicChips(
-            results = rankedFinalList,
+            results = finalList,
             customAlbums = customAlbums,
             customTagsMap = customTagsMap,
             customPeopleMap = customPeopleMap,
@@ -2030,10 +2044,10 @@ class SearchEngine(private val context: Context) {
         val hasNameOrFolderClause = parsedQuery.filterClauses.any {
             !it.negated && it.key in setOf(SearchOperatorKey.NAME, SearchOperatorKey.FOLDER, SearchOperatorKey.ALBUM)
         }
-        val matchCategoriesByUri = if (!includeHeavyEnrichment) {
+        val matchCategoriesByUri = if (!includeHeavyEnrichment || !searchSettings.showMatchBadges) {
             emptyMap()
-        } else HashMap<String, Set<SearchMatchCategory>>(rankedFinalList.size).also { outCats ->
-        for (item in rankedFinalList) {
+        } else HashMap<String, Set<SearchMatchCategory>>(finalList.size).also { outCats ->
+        for (item in finalList) {
             val uri = item.uri
             val cats = LinkedHashSet<SearchMatchCategory>()
             if (hasNameOrFolderClause || (coreMatchScores[uri] ?: 0) > 0 || uri in customAlbumMatchUris) {
@@ -2084,15 +2098,40 @@ class SearchEngine(private val context: Context) {
         }
         }
 
+        val ocrSnippetsByUri: Map<String, String> = if (
+            includeHeavyEnrichment &&
+            searchSettings.showMatchBadges &&
+            freeText.isNotBlank() &&
+            ocrMatchUris.isNotEmpty()
+        ) {
+            val matchedOcrResultUris = finalList
+                .asSequence()
+                .map { it.uri }
+                .filter { it in ocrMatchUris }
+                .toList()
+            if (matchedOcrResultUris.isEmpty()) {
+                emptyMap()
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatchingNonCancellation {
+                        com.amresalehin.emregallery.ocr.OcrSearchIndex.get(context)
+                            .searchSnippetsForUris(freeText, matchedOcrResultUris)
+                    }.getOrDefault(emptyMap())
+                }
+            }
+        } else {
+            emptyMap()
+        }
+
         SearchResultData(
             query = q,
-            items = rankedFinalList,
+            items = finalList,
             dynamicChips = dynamicChips,
-            totalPhotosCount = rankedFinalList.count { !it.isVideo },
-            totalVideosCount = rankedFinalList.count { it.isVideo },
+            totalPhotosCount = finalList.count { !it.isVideo },
+            totalVideosCount = finalList.count { it.isVideo },
             parsedSummary = summaryText,
-            aiKnowledgeAnswer = groundedKnowledgeAnswer,
-            matchCategoriesByUri = matchCategoriesByUri
+            matchCategoriesByUri = matchCategoriesByUri,
+            ocrSnippetsByUri = ocrSnippetsByUri
         )
     }
 
@@ -2129,52 +2168,62 @@ class SearchEngine(private val context: Context) {
         customPeopleMap: Map<String, Set<String>>,
         aiAnalysis: AiMediaAnalysis? = null,
         ocrMatched: Boolean = false,
-        facePersonMatched: Boolean = false
+        facePersonMatched: Boolean = false,
+        searchSettings: SearchSettings = SearchSettings(),
+        allowFuzzy: Boolean = true
     ): Int {
         val q = query.lowercase(Locale.ROOT)
         var score = 0
 
         // Custom tags
-        val tags = customTagsMap[item.uri] ?: emptySet()
-        if (tags.any { it.equals(q, ignoreCase = true) }) score += 80
-        else if (tags.any { it.contains(q, ignoreCase = true) }) score += 40
-        else if (tags.any { FuzzySearchMatcher.matches(it, q) }) score += 28
+        if (searchSettings.includeAlbumsAndTags) {
+            val tags = customTagsMap[item.uri] ?: emptySet()
+            if (tags.any { it.equals(q, ignoreCase = true) }) score += 80
+            else if (tags.any { it.contains(q, ignoreCase = true) }) score += 40
+            else if (allowFuzzy && tags.any { FuzzySearchMatcher.matches(it, q) }) score += 28
+        }
 
         // Custom & face-cluster people
-        val people = customPeopleMap[item.uri] ?: emptySet()
-        if (people.any { it.equals(q, ignoreCase = true) }) score += 90
-        else if (people.any { it.contains(q, ignoreCase = true) }) score += 45
-        else if (people.any { FuzzySearchMatcher.matches(it, q) }) score += 32
-        else if (facePersonMatched) score += 75
+        if (searchSettings.includePeopleAndFaces) {
+            val people = customPeopleMap[item.uri] ?: emptySet()
+            if (people.any { it.equals(q, ignoreCase = true) }) score += 90
+            else if (people.any { it.contains(q, ignoreCase = true) }) score += 45
+            else if (allowFuzzy && people.any { FuzzySearchMatcher.matches(it, q) }) score += 32
+            else if (facePersonMatched) score += 75
+        }
 
         // Custom album
-        val matchingAlbum = customAlbums.any { it.mediaUris.contains(item.uri) && it.name.contains(q, ignoreCase = true) }
-        if (matchingAlbum) score += 50
-        else if (customAlbums.any { it.mediaUris.contains(item.uri) && FuzzySearchMatcher.matches(it.name, q) }) score += 34
+        if (searchSettings.includeAlbumsAndTags) {
+            val matchingAlbum = customAlbums.any { it.mediaUris.contains(item.uri) && it.name.contains(q, ignoreCase = true) }
+            if (matchingAlbum) score += 50
+            else if (allowFuzzy && customAlbums.any { it.mediaUris.contains(item.uri) && FuzzySearchMatcher.matches(it.name, q) }) score += 34
+        }
 
         // Cached Place
-        val place = PlaceLocationResolver.getCachedPlace(item.uri)
-        if (place != null) {
-            if (place.contains(q, ignoreCase = true)) score += 70
-            else if (FuzzySearchMatcher.matches(place, q)) score += 45
+        if (searchSettings.includePlaces) {
+            val place = PlaceLocationResolver.getCachedPlace(item.uri)
+            if (place != null) {
+                if (place.contains(q, ignoreCase = true)) score += 70
+                else if (allowFuzzy && FuzzySearchMatcher.matches(place, q)) score += 45
+            }
         }
 
         // OCR text is matched by the persistent OCR FTS index. Never open cache
         // files for every media row while computing a result set.
-        if (ocrMatched) score += 40
+        if (searchSettings.includeOcrText && ocrMatched) score += 40
 
         // AI-generated metadata (title, description, tags, and suggested collections)
-        if (aiAnalysis != null && aiAnalysis.isCompleted) {
+        if (searchSettings.includeAiMetadata && aiAnalysis != null && aiAnalysis.isCompleted) {
             var aiScore = 0
             if (aiAnalysis.title.contains(q, ignoreCase = true)) aiScore += 85
-            else if (FuzzySearchMatcher.matches(aiAnalysis.title, q)) aiScore += 52
+            else if (allowFuzzy && FuzzySearchMatcher.matches(aiAnalysis.title, q)) aiScore += 52
             if (aiAnalysis.suggestedCollections.any { it.contains(q, ignoreCase = true) }) aiScore += 70
-            else if (aiAnalysis.suggestedCollections.any { FuzzySearchMatcher.matches(it, q) }) aiScore += 44
+            else if (allowFuzzy && aiAnalysis.suggestedCollections.any { FuzzySearchMatcher.matches(it, q) }) aiScore += 44
             if (aiAnalysis.tags.any { it.equals(q, ignoreCase = true) }) aiScore += 80
             else if (aiAnalysis.tags.any { it.contains(q, ignoreCase = true) }) aiScore += 60
-            else if (aiAnalysis.tags.any { FuzzySearchMatcher.matches(it, q) }) aiScore += 40
+            else if (allowFuzzy && aiAnalysis.tags.any { FuzzySearchMatcher.matches(it, q) }) aiScore += 40
             if (aiAnalysis.description.contains(q, ignoreCase = true)) aiScore += 50
-            else if (FuzzySearchMatcher.matches(aiAnalysis.description, q)) aiScore += 32
+            else if (allowFuzzy && FuzzySearchMatcher.matches(aiAnalysis.description, q)) aiScore += 32
 
             // Multi-word natural query token match across AI fields
             val tokens = q.split(WHITESPACE_REGEX).filter { it.length >= 3 }
@@ -2185,7 +2234,9 @@ class SearchEngine(private val context: Context) {
                     append(aiAnalysis.tags.joinToString(" ")).append(' ')
                     append(aiAnalysis.suggestedCollections.joinToString(" "))
                 }.lowercase(Locale.ROOT)
-                val matchedTokens = tokens.count { combinedAiText.contains(it) || FuzzySearchMatcher.matches(combinedAiText, it) }
+                val matchedTokens = tokens.count {
+                    combinedAiText.contains(it) || (allowFuzzy && FuzzySearchMatcher.matches(combinedAiText, it))
+                }
                 if (matchedTokens > 0) {
                     aiScore += matchedTokens * 25
                 }
@@ -2478,14 +2529,13 @@ class SearchEngine(private val context: Context) {
                     val key = MediaColorPaletteStore.normalizeColorKey(term)
                     if (key != null) {
                         var uris = store.getUrisForColor(key)
-                        if (uris.isEmpty()) {
-                            for (item in candidates.take(160)) {
-                                if (store.getCachedPalette(item.uri) == null) {
-                                    store.getOrExtractPalette(context, item)
-                                }
+                        for (item in candidates) {
+                            currentCoroutineContext().ensureActive()
+                            if (store.getCachedPalette(item.uri) == null) {
+                                store.getOrExtractPalette(context, item)
                             }
-                            uris = store.getUrisForColor(key)
                         }
+                        uris = store.getUrisForColor(key)
                         colorQueryHitMap[term] = uris
                     } else {
                         colorQueryHitMap[term] = emptySet()
@@ -3953,7 +4003,7 @@ class SearchEngine(private val context: Context) {
                 locationCache.prepareForMediaLocationPermission(context)
                 locationCache.scanMediaBatch(context, candidateList)
                 val locs = locationCache.loadAll()
-                val unified = runCatching {
+                val unified = runCatchingNonCancellation {
                     com.amresalehin.emregallery.metadata.UnifiedMetadataStore.getInstance(context).mediaUrisWithGps()
                 }.getOrDefault(emptySet())
                 locs to unified
@@ -3974,7 +4024,7 @@ class SearchEngine(private val context: Context) {
             OcrTextFilter.ALL -> candidateList
             OcrTextFilter.HAS_TEXT -> {
                 val urisWithText = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         com.amresalehin.emregallery.ocr.OcrResultStore.get(context).mediaUrisWithText()
                     }.getOrDefault(emptySet())
                 }
@@ -3982,7 +4032,7 @@ class SearchEngine(private val context: Context) {
             }
             OcrTextFilter.NO_TEXT -> {
                 val urisWithText = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         com.amresalehin.emregallery.ocr.OcrResultStore.get(context).mediaUrisWithText()
                     }.getOrDefault(emptySet())
                 }
@@ -3996,7 +4046,7 @@ class SearchEngine(private val context: Context) {
             FaceFilter.ALL -> candidateList
             FaceFilter.HAS_FACE -> {
                 val mediaWithFaces = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         faceStore.getMediaUrisWithFaces(faceEngineId)
                     }.getOrDefault(emptySet())
                 }
@@ -4006,7 +4056,7 @@ class SearchEngine(private val context: Context) {
             }
             FaceFilter.NO_FACE -> {
                 val mediaWithFaces = withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonCancellation {
                         faceStore.getMediaUrisWithFaces(faceEngineId)
                     }.getOrDefault(emptySet())
                 }
@@ -4073,6 +4123,6 @@ data class SearchResultData(
     val totalPhotosCount: Int,
     val totalVideosCount: Int,
     val parsedSummary: String? = null,
-    val aiKnowledgeAnswer: String? = null,
-    val matchCategoriesByUri: Map<String, Set<SearchMatchCategory>> = emptyMap()
+    val matchCategoriesByUri: Map<String, Set<SearchMatchCategory>> = emptyMap(),
+    val ocrSnippetsByUri: Map<String, String> = emptyMap()
 )

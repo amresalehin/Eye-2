@@ -11,7 +11,13 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.flow.Flow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -67,6 +73,25 @@ class ShareReceiverActivity : ComponentActivity() {
 
         val extracted = extractUrlFromIntent(intent)
         if (extracted == null) {
+            val sharedPlainText = intent?.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!sharedPlainText.isNullOrBlank()) {
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                lifecycleScope.launch {
+                    val clipFile = withContext(Dispatchers.IO) {
+                        com.amresalehin.emregallery.pkm.KnowledgeVaultManager.clipWebContentToVault(
+                            context = applicationContext,
+                            url = null,
+                            title = subject,
+                            rawContent = sharedPlainText,
+                            isHtml = false,
+                            tags = listOf("quick-note")
+                        )
+                    }
+                    Toast.makeText(applicationContext, "Saved to Vault: ${clipFile.name}", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+                return
+            }
             Toast.makeText(this, "No valid link or media found in shared content", Toast.LENGTH_SHORT).show()
             finish()
             return
@@ -265,12 +290,39 @@ private fun ShareReceiverScreen(
     onDownloadComplete: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val backProgress = remember { Animatable(0f) }
 
-    BackHandler { onDismiss() }
+    PredictiveBackHandler { progress: Flow<BackEventCompat> ->
+        var cancelled = false
+        try {
+            progress.collect { backEvent ->
+                backProgress.snapTo(backEvent.progress)
+            }
+            onDismiss()
+        } catch (e: CancellationException) {
+            cancelled = true
+            scope.launch {
+                backProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)
+                )
+            }
+            throw e
+        } finally {
+            if (!cancelled) {
+                scope.launch { backProgress.snapTo(0f) }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val p = backProgress.value.coerceIn(0f, 1f)
+                alpha = (1f - p * 0.7f).coerceIn(0f, 1f)
+            }
             .background(Color.Black.copy(alpha = 0.45f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -291,6 +343,13 @@ private fun ShareReceiverScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = androidx.compose.ui.unit.Dp(96f))
+                .graphicsLayer {
+                    val p = backProgress.value.coerceIn(0f, 1f)
+                    translationY = size.height * 0.25f * p
+                    val s = 1f - (p * 0.06f)
+                    scaleX = s
+                    scaleY = s
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -299,15 +358,20 @@ private fun ShareReceiverScreen(
                 .testTag("share_receiver_bottom_sheet")
         ) {
             androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
-                // Drag handle pill at top of translucent bottom sheet
+                // Unified top bar: centered drag handle + monochrome "Clip to Vault" pill
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = androidx.compose.ui.unit.Dp(10f), bottom = androidx.compose.ui.unit.Dp(2f)),
-                    contentAlignment = androidx.compose.ui.Alignment.Center
+                        .padding(
+                            start = androidx.compose.ui.unit.Dp(16f),
+                            end = androidx.compose.ui.unit.Dp(16f),
+                            top = androidx.compose.ui.unit.Dp(10f),
+                            bottom = androidx.compose.ui.unit.Dp(4f)
+                        )
                 ) {
                     Box(
                         modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.Center)
                             .width(androidx.compose.ui.unit.Dp(38f))
                             .height(androidx.compose.ui.unit.Dp(4f))
                             .background(
@@ -315,6 +379,42 @@ private fun ShareReceiverScreen(
                                 androidx.compose.foundation.shape.CircleShape
                             )
                     )
+                    androidx.compose.material3.Surface(
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface,
+                        modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.CenterEnd)
+                            .clickable {
+                                scope.launch {
+                                    val clipFile = withContext(Dispatchers.IO) {
+                                        com.amresalehin.emregallery.pkm.KnowledgeVaultManager.clipWebContentToVault(
+                                            context = context.applicationContext,
+                                            url = url,
+                                            title = null,
+                                            rawContent = url,
+                                            isHtml = false,
+                                            tags = listOf("web-clip")
+                                        )
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        "Clipped to Vault: ${clipFile.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    onDismiss()
+                                }
+                            }
+                    ) {
+                        androidx.compose.material3.Text(
+                            text = "Clip to Vault",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.padding(
+                                horizontal = androidx.compose.ui.unit.Dp(12f),
+                                vertical = androidx.compose.ui.unit.Dp(6f)
+                            )
+                        )
+                    }
                 }
 
                 DownloaderResultsPage(

@@ -63,6 +63,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -195,7 +199,7 @@ fun ViewerScreen(
     onOpenAlbum: (String) -> Unit = {},
     onKeepOnlyStackPhoto: ((List<MediaItem>) -> Unit)? = null,
     onConvertCompress: (() -> Unit)? = null,
-    onRevealInFiles: (() -> Unit)? = null,
+    onRevealInFiles: ((String) -> Unit)? = null,
     onRefreshMedia: (() -> Unit)? = null,
     onShowMessage: ((String) -> Unit)? = null,
     transitionProgress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) }
@@ -473,8 +477,12 @@ fun ViewerScreen(
         if (!isPlayableMedia) {
             val cachedBoxes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val results = com.amresalehin.emregallery.ocr.TesseractOcr.readCachedResults(context, android.net.Uri.parse(item.uri))
-                val preferred = results.lastOrNull { it.engine == com.amresalehin.emregallery.ocr.PpOcrV5Engine.ENGINE_ID && it.hasBoxes }
-                    ?: results.lastOrNull { it.hasBoxes }
+                val preferredEngine = com.amresalehin.emregallery.ocr.OcrEngine.fromId(defaultOcrEngine).id
+                val preferred = results.filter { it.engine.equals(preferredEngine, ignoreCase = true) && it.hasBoxes }
+                    .maxByOrNull { it.boxes.size }
+                    ?: results.filter { it.engine == com.amresalehin.emregallery.ocr.PpOcrV5Engine.ENGINE_ID && it.hasBoxes }
+                        .maxByOrNull { it.boxes.size }
+                    ?: results.filter { it.hasBoxes }.maxByOrNull { it.boxes.size }
                 preferred?.boxes.orEmpty()
             }
             viewerTextBoxes = cachedBoxes
@@ -488,7 +496,7 @@ fun ViewerScreen(
             selectedTextBoxIndices = emptySet()
         }
     }
-    LaunchedEffect(item.uri, isPlayableMedia, hasCompletedEnterTransition, showDetails) {
+    LaunchedEffect(item.uri, isPlayableMedia, hasCompletedEnterTransition) {
         if (!hasCompletedEnterTransition) return@LaunchedEffect
         loadViewerTextBoxesForCurrentItem()
     }
@@ -514,10 +522,11 @@ fun ViewerScreen(
             isScanningTextForOverlay = true
             coroutineScope.launch {
                 try {
-                    val detectedBoxes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val (detectedBoxes, fellBackToMlKit) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         try {
                             val uri = android.net.Uri.parse(targetUri)
-                            val usePpOcr = defaultOcrEngine.equals(com.amresalehin.emregallery.ocr.PpOcrV5Engine.ENGINE_ID, ignoreCase = true) &&
+                            val wantsPpOcr = defaultOcrEngine.equals(com.amresalehin.emregallery.ocr.PpOcrV5Engine.ENGINE_ID, ignoreCase = true)
+                            val usePpOcr = wantsPpOcr &&
                                 com.amresalehin.emregallery.ocr.PpOcrV5ScriptPack.resolveSelection(defaultPpOcrScriptPacks)
                                     .all { com.amresalehin.emregallery.ocr.PpOcrV5ModelManager.isPackReady(context, it) }
                             val recognized = if (usePpOcr) {
@@ -526,13 +535,24 @@ fun ViewerScreen(
                                 com.amresalehin.emregallery.ocr.MlKitOcr.recognizeResults(context, uri, defaultMlKitLanguages)
                             }
                             com.amresalehin.emregallery.ocr.TesseractOcr.saveCachedResults(context, uri, recognized)
-                            recognized.lastOrNull { it.hasBoxes }?.boxes.orEmpty()
+                            val bestBoxes = recognized.filter { it.hasBoxes }
+                                .maxByOrNull { it.boxes.size }
+                                ?.boxes
+                                .orEmpty()
+                            bestBoxes to (wantsPpOcr && !usePpOcr)
                         } catch (e: Exception) {
                             if (e is kotlinx.coroutines.CancellationException) throw e
-                            emptyList()
+                            emptyList<com.amresalehin.emregallery.ocr.OcrTextBox>() to false
                         }
                     }
                     if (latestTextItemUri == targetUri) {
+                        if (fellBackToMlKit) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "PP-OCRv5 pack not downloaded; scanned with ML Kit",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
                         viewerTextBoxes = detectedBoxes
                         if (detectedBoxes.isNotEmpty()) {
                             selectedTextBoxIndices = emptySet()
@@ -918,7 +938,7 @@ fun ViewerScreen(
                 }
                 .drawBehind {
                     when {
-                        videoState.isFullscreen -> drawRect(Color.Black)
+                        videoState.isFullscreen -> drawRect(bgThemeColor)
                         else -> {
                             val p = transitionProgress.value
                             val currentDismissY = dismissOffsetY.value
@@ -1136,27 +1156,25 @@ fun ViewerScreen(
                 }
             }
 
-            // Floating fullscreen actions with drop shadows in the upper corners.
+            // Floating fullscreen actions with adaptive theme colors and drop shadows in the upper corners.
             if (videoState.isFullscreen && showControls) {
                 ViewerButton(
-                    icon = Icons.Default.ArrowBack,
+                    icon = Icons.Outlined.ArrowBack,
                     label = "Exit fullscreen",
                     onClick = { videoState.isFullscreen = false },
-                    tint = Color.White,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp)
                 )
 
                 ViewerButton(
-                    icon = Icons.Default.ScreenRotation,
+                    icon = Icons.Outlined.ScreenRotation,
                     label = if (isFullscreenPortrait) {
                         "Switch to landscape"
                     } else {
                         "Switch to portrait"
                     },
                     onClick = toggleFullscreenOrientation,
-                    tint = Color.White,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -1213,7 +1231,61 @@ fun ViewerScreen(
                                     copyViewerText(ViewerTextSelectionGeometry.joinSelectedText(viewerTextBoxes, selectedTextBoxIndices))
                                 },
                                 onCopyAll = {
-                                    copyViewerText(viewerTextBoxes.joinToString("\n") { it.text })
+                                    copyViewerText(
+                                        ViewerTextSelectionGeometry.joinSelectedText(
+                                            viewerTextBoxes,
+                                            viewerTextBoxes.indices.toSet()
+                                        )
+                                    )
+                                },
+                                onSelectAll = {
+                                    selectedTextBoxIndices = viewerTextBoxes.indices.toSet()
+                                },
+                                onClearSelection = {
+                                    selectedTextBoxIndices = emptySet()
+                                },
+                                onShare = {
+                                    val textToShare = if (selectedTextBoxIndices.isNotEmpty()) {
+                                        ViewerTextSelectionGeometry.joinSelectedText(viewerTextBoxes, selectedTextBoxIndices)
+                                    } else {
+                                        ViewerTextSelectionGeometry.joinSelectedText(viewerTextBoxes, viewerTextBoxes.indices.toSet())
+                                    }
+                                    if (textToShare.isNotBlank()) {
+                                        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_TEXT, textToShare)
+                                        }
+                                        runCatching {
+                                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Share recognized text"))
+                                        }
+                                    }
+                                },
+                                onTranslate = {
+                                    val textToTranslate = if (selectedTextBoxIndices.isNotEmpty()) {
+                                        ViewerTextSelectionGeometry.joinSelectedText(viewerTextBoxes, selectedTextBoxIndices)
+                                    } else {
+                                        ViewerTextSelectionGeometry.joinSelectedText(viewerTextBoxes, viewerTextBoxes.indices.toSet())
+                                    }
+                                    if (textToTranslate.isNotBlank()) {
+                                        val translateIntent = android.content.Intent(android.content.Intent.ACTION_PROCESS_TEXT).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_PROCESS_TEXT, textToTranslate)
+                                            putExtra(android.content.Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                                        }
+                                        val launched = runCatching {
+                                            context.startActivity(android.content.Intent.createChooser(translateIntent, "Translate text"))
+                                            true
+                                        }.getOrDefault(false)
+                                        if (!launched) {
+                                            val webUri = android.net.Uri.parse(
+                                                "https://translate.google.com/?sl=auto&tl=en&text=" +
+                                                    android.net.Uri.encode(textToTranslate)
+                                            )
+                                            runCatching {
+                                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, webUri))
+                                            }
+                                        }
+                                    }
                                 },
                                 onExitSelectionMode = {
                                     isTextSelectionActive = false
@@ -1628,7 +1700,16 @@ fun ViewerScreen(
             onRename = if (!isBin && !isRemoteStream) { { showRenameDialog = true } } else null,
             onMoveToFolder = if (!isBin && !isRemoteStream) { { folderTransferIsMove = true } } else null,
             onCopyToFolder = if (!isBin && !isRemoteStream) { { folderTransferIsMove = false } } else null,
-            onRevealInFiles = onRevealInFiles,
+            onRevealInFiles = if (onRevealInFiles != null && !isRemoteStream) {
+                {
+                    val path = resolveItemFilePath()
+                    if (!path.isNullOrBlank()) {
+                        onRevealInFiles(path)
+                    } else {
+                        notifyViewerMessage("File path unavailable")
+                    }
+                }
+            } else null,
             onConvertCompress = if (!item.isVideo && !isAudioItem && !isBin) onConvertCompress else null,
             onSetAsWallpaper = if (!item.isVideo && !isAudioItem) handleSetAsWallpaper else null,
             onPrint = if (!item.isVideo && !isAudioItem) handlePrintImage else null,
@@ -1714,7 +1795,7 @@ fun ViewerScreen(
     if (confirmMoveToBin) {
         AlertDialog(
             onDismissRequest = { confirmMoveToBin = false },
-            icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+            icon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
             title = { Text("Move to Bin?") },
             text = { Text("Move \"${item.name}\" to the device Bin? You can restore it later from the Bin.") },
             confirmButton = {
@@ -1743,7 +1824,7 @@ fun ViewerScreen(
     if (confirmPermanentDelete) {
         AlertDialog(
             onDismissRequest = { confirmPermanentDelete = false },
-            icon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+            icon = { Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
             title = { Text("Delete permanently?") },
             text = { Text("Permanently delete \"${item.name}\" from this device? This action cannot be undone.") },
             confirmButton = {

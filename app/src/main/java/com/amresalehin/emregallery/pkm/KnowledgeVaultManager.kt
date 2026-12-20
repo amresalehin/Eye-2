@@ -1,0 +1,442 @@
+package com.amresalehin.emregallery.pkm
+
+import android.content.Context
+import com.amresalehin.emregallery.data.MediaItem
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+data class VaultNoteMetadata(
+    val id: String = UUID.randomUUID().toString().replace("-", ""),
+    val title: String,
+    val createdIso: String = KnowledgeVaultManager.nowIsoUtc(),
+    val updatedIso: String = createdIso,
+    val sourceUrl: String? = null,
+    val linkedMediaUri: String? = null,
+    val tags: List<String> = emptyList()
+)
+
+data class ParsedVaultNote(
+    val metadata: VaultNoteMetadata,
+    val body: String
+)
+
+/**
+ * Local-first Markdown Vault manager inspired by TagSpaces Web Clipper and Logseq daily notes.
+ *
+ * Stores plain `.md` files with YAML frontmatter under `<vaultRoot>/{notes,daily,clips}/`,
+ * keeping every note human-readable, Rclone-syncable, and automatically linked into
+ * [KnowledgeLinkStore].
+ */
+object KnowledgeVaultManager {
+
+    private const val DEFAULT_VAULT_DIR_NAME = "EmreVault"
+    private const val PREFS_NAME = "emre_pkm_prefs"
+    private const val KEY_VAULT_ROOT = "vault_root_path"
+
+    fun resolveVaultRoot(context: Context): File {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val customPath = prefs.getString(KEY_VAULT_ROOT, null)?.trim()
+        val root = if (!customPath.isNullOrEmpty()) {
+            File(customPath)
+        } else {
+            File(context.applicationContext.filesDir, DEFAULT_VAULT_DIR_NAME)
+        }
+        if (!root.exists()) root.mkdirs()
+        return root
+    }
+
+    fun setCustomVaultRoot(context: Context, path: String?) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            if (path.isNullOrBlank()) remove(KEY_VAULT_ROOT) else putString(KEY_VAULT_ROOT, path.trim())
+        }.apply()
+    }
+
+    fun saveMarkdownNote(
+        context: Context,
+        title: String,
+        body: String,
+        tags: List<String> = emptyList(),
+        sourceUrl: String? = null,
+        linkedMediaUri: String? = null,
+        subFolder: String = "notes",
+        vaultRootOverride: File? = null
+    ): File {
+        val root = vaultRootOverride ?: resolveVaultRoot(context)
+        val folder = File(root, subFolder).apply { mkdirs() }
+        val cleanTitle = title.trim().ifBlank { "Untitled Note" }
+        val slug = sanitizeFileName(cleanTitle)
+        val targetFile = resolveUniqueFile(folder, "$slug.md")
+
+        val meta = VaultNoteMetadata(
+            title = cleanTitle,
+            sourceUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() },
+            linkedMediaUri = linkedMediaUri?.trim()?.takeIf { it.isNotEmpty() },
+            tags = tags.mapNotNull { TagSpacesSidecarCodec.sanitizeTagTitle(it) }.distinct()
+        )
+        val content = renderMarkdownWithFrontmatter(meta, body.trim())
+        targetFile.writeText(content, Charsets.UTF_8)
+
+        val noteUri = KnowledgeUri.forNote(targetFile.absolutePath)
+        val extraLinks = buildList {
+            meta.linkedMediaUri?.let { mediaUri ->
+                add(
+                    ParsedLink(
+                        targetUri = mediaUri,
+                        targetLabel = cleanTitle,
+                        linkType = KnowledgeLinkType.MEDIA_EMBED
+                    )
+                )
+            }
+            meta.sourceUrl?.let { url ->
+                add(
+                    ParsedLink(
+                        targetUri = KnowledgeUri.forWeb(url),
+                        targetLabel = url,
+                        linkType = KnowledgeLinkType.WEB_CLIP
+                    )
+                )
+            }
+            meta.tags.forEach { tag ->
+                add(
+                    ParsedLink(
+                        targetUri = "tag://${tag.lowercase(Locale.ROOT)}",
+                        targetLabel = "#$tag",
+                        linkType = KnowledgeLinkType.TAG
+                    )
+                )
+            }
+        }
+        runCatching {
+            KnowledgeLinkStore.getInstance(context).syncLinksFromText(
+                sourceUri = noteUri,
+                text = body,
+                extraLinks = extraLinks
+            )
+        }
+        return targetFile
+    }
+
+    /**
+     * One-tap "Promote to Note" workflow: converts a photo/screenshot plus its OCR text
+     * and caption into a portable Markdown note with a live backlink to the media item.
+     */
+    fun promoteMediaToNote(
+        context: Context,
+        item: MediaItem,
+        ocrText: String?,
+        userNote: String?,
+        tags: List<String> = emptyList(),
+        vaultRootOverride: File? = null
+    ): File {
+        val title = item.name.substringBeforeLast('.').ifBlank { "Media Note" }
+        val body = buildString {
+            appendLine("# $title")
+            appendLine()
+            if (!userNote.isNullOrBlank()) {
+                appendLine(userNote.trim())
+                appendLine()
+            }
+            if (!ocrText.isNullOrBlank()) {
+                appendLine("## Extracted Text")
+                appendLine()
+                appendLine(ocrText.trim())
+                appendLine()
+            }
+            appendLine("## Source Media")
+            appendLine("- `${item.name}` (`media://${item.uri}`)")
+        }
+        val mergedTags = buildList {
+            addAll(tags)
+            if (item.name.contains("screenshot", ignoreCase = true) ||
+                item.relativePath.contains("screenshot", ignoreCase = true)
+            ) {
+                add("screenshot")
+            }
+            if (!ocrText.isNullOrBlank()) add("ocr")
+        }.distinct()
+
+        return saveMarkdownNote(
+            context = context,
+            title = title,
+            body = body,
+            tags = mergedTags,
+            linkedMediaUri = item.uri,
+            subFolder = "notes",
+            vaultRootOverride = vaultRootOverride
+        )
+    }
+
+    /**
+     * Appends a timestamped entry to today's `daily/YYYY-MM-DD.md` note.
+     */
+    fun appendToDailyNote(
+        context: Context,
+        entryText: String,
+        linkedUri: String? = null,
+        tags: List<String> = emptyList(),
+        dateMillis: Long = System.currentTimeMillis(),
+        vaultRootOverride: File? = null
+    ): File {
+        val root = vaultRootOverride ?: resolveVaultRoot(context)
+        val dailyDir = File(root, "daily").apply { mkdirs() }
+        val dayStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(dateMillis))
+        val timeStamp = SimpleDateFormat("HH:mm", Locale.US).format(Date(dateMillis))
+        val dailyFile = File(dailyDir, "$dayStamp.md")
+
+        val entryLine = buildString {
+            append("- **$timeStamp** ")
+            append(entryText.trim())
+            if (!linkedUri.isNullOrBlank()) {
+                append(" (`$linkedUri`)")
+            }
+            val cleanTags = tags.mapNotNull { TagSpacesSidecarCodec.sanitizeTagTitle(it) }
+            if (cleanTags.isNotEmpty()) {
+                append(" ")
+                append(cleanTags.joinToString(" ") { "#$it" })
+            }
+        }
+
+        if (!dailyFile.exists()) {
+            val meta = VaultNoteMetadata(
+                title = "Daily Note $dayStamp",
+                tags = listOf("daily")
+            )
+            dailyFile.writeText(
+                renderMarkdownWithFrontmatter(meta, "# $dayStamp\n\n$entryLine\n"),
+                Charsets.UTF_8
+            )
+        } else {
+            dailyFile.appendText("\n$entryLine\n", Charsets.UTF_8)
+        }
+
+        val fullText = dailyFile.readText(Charsets.UTF_8)
+        runCatching {
+            KnowledgeLinkStore.getInstance(context).syncLinksFromText(
+                sourceUri = KnowledgeUri.forNote(dailyFile.absolutePath),
+                text = fullText
+            )
+        }
+        return dailyFile
+    }
+
+    /**
+     * Clips a shared web page or text snippet into `clips/` as clean Markdown with YAML frontmatter.
+     */
+    fun clipWebContentToVault(
+        context: Context,
+        url: String?,
+        title: String?,
+        rawContent: String,
+        isHtml: Boolean = false,
+        tags: List<String> = listOf("web-clip"),
+        vaultRootOverride: File? = null
+    ): File {
+        val cleanedBody = if (isHtml) htmlToReadableText(rawContent) else rawContent.trim()
+        val effectiveTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: url?.removePrefix("https://")?.removePrefix("http://")?.substringBefore('/')
+            ?: "Quick Clip"
+        val body = buildString {
+            appendLine("# $effectiveTitle")
+            appendLine()
+            if (!url.isNullOrBlank()) {
+                appendLine("Source: $url")
+                appendLine()
+            }
+            if (cleanedBody.isNotBlank()) {
+                appendLine(cleanedBody)
+            }
+        }
+        return saveMarkdownNote(
+            context = context,
+            title = effectiveTitle,
+            body = body,
+            tags = tags,
+            sourceUrl = url,
+            subFolder = "clips",
+            vaultRootOverride = vaultRootOverride
+        )
+    }
+
+    /**
+     * Clean zero-dependency HTML-to-readable-text converter (modeled on AnythingLLM Mobile's
+     * `htmlToText` sanitizer: strips scripts/styles/head/comments, preserves block breaks).
+     */
+    fun htmlToReadableText(html: String): String {
+        if (html.isBlank()) return ""
+        var text = html
+            .replace(Regex("<!--[\\s\\S]*?-->"), "")
+            .replace(Regex("<(script|style|head|noscript|template)\\b[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</(p|div|h[1-6]|li|tr|blockquote|pre|section|article|header|footer|table|ul|ol|dd|dt)>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</?(td|th)\\b[^>]*>", RegexOption.IGNORE_CASE), "\t")
+            .replace(Regex("<[^>]+>"), "")
+        text = decodeBasicHtmlEntities(text)
+        return text.lines()
+            .map { it.replace(Regex("[ \\t\\u00A0]+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+    }
+
+    fun renderMarkdownWithFrontmatter(meta: VaultNoteMetadata, body: String): String {
+        return buildString {
+            append("---\n")
+            append("id: \"").append(escapeYamlString(meta.id)).append("\"\n")
+            append("title: \"").append(escapeYamlString(meta.title)).append("\"\n")
+            append("date: \"").append(escapeYamlString(meta.createdIso)).append("\"\n")
+            append("updated: \"").append(escapeYamlString(meta.updatedIso)).append("\"\n")
+            meta.sourceUrl?.let {
+                append("url: \"").append(escapeYamlString(it)).append("\"\n")
+            }
+            meta.linkedMediaUri?.let {
+                append("linked_media: \"").append(escapeYamlString(it)).append("\"\n")
+            }
+            if (meta.tags.isNotEmpty()) {
+                append("tags:\n")
+                for (tag in meta.tags) {
+                    append("  - \"").append(escapeYamlString(tag)).append("\"\n")
+                }
+            }
+            append("---\n\n")
+            append(body)
+            if (!body.endsWith("\n")) append("\n")
+        }
+    }
+
+    /**
+     * Parses YAML frontmatter tolerantly for both LF (`\n`) and CRLF (`\r\n`) files.
+     */
+    fun parseMarkdownWithFrontmatter(rawMarkdown: String, fallbackTitle: String = "Note"): ParsedVaultNote {
+        val normalized = rawMarkdown.replace("\r\n", "\n")
+        val fmRegex = Regex("^---\\n([\\s\\S]*?)\\n---\\n?")
+        val match = fmRegex.find(normalized)
+        if (match == null) {
+            return ParsedVaultNote(
+                metadata = VaultNoteMetadata(title = fallbackTitle),
+                body = normalized.trim()
+            )
+        }
+        val fmBlock = match.groupValues[1]
+        val body = normalized.substring(match.range.last + 1).trim()
+
+        var id = UUID.randomUUID().toString().replace("-", "")
+        var title = fallbackTitle
+        var created = nowIsoUtc()
+        var updated = created
+        var sourceUrl: String? = null
+        var linkedMedia: String? = null
+        val tags = ArrayList<String>()
+        var inTagsList = false
+
+        for (rawLine in fmBlock.lines()) {
+            val line = rawLine.trimEnd()
+            if (inTagsList && line.trimStart().startsWith("- ")) {
+                val tag = unquoteYamlString(line.trimStart().removePrefix("- ").trim())
+                if (tag.isNotEmpty()) tags.add(tag)
+                continue
+            }
+            inTagsList = false
+            val colonIdx = line.indexOf(':')
+            if (colonIdx <= 0) continue
+            val key = line.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
+            val value = unquoteYamlString(line.substring(colonIdx + 1).trim())
+            when (key) {
+                "id" -> if (value.isNotEmpty()) id = value
+                "title" -> if (value.isNotEmpty()) title = value
+                "date", "created" -> if (value.isNotEmpty()) created = value
+                "updated" -> if (value.isNotEmpty()) updated = value
+                "url" -> if (value.isNotEmpty()) sourceUrl = value
+                "linked_media" -> if (value.isNotEmpty()) linkedMedia = value
+                "tags" -> {
+                    if (value.isEmpty()) {
+                        inTagsList = true
+                    } else if (value.startsWith("[") && value.endsWith("]")) {
+                        value.removeSurrounding("[", "]")
+                            .split(',')
+                            .map { unquoteYamlString(it.trim()) }
+                            .filter { it.isNotEmpty() }
+                            .forEach { tags.add(it) }
+                    }
+                }
+            }
+        }
+
+        return ParsedVaultNote(
+            metadata = VaultNoteMetadata(
+                id = id,
+                title = title,
+                createdIso = created,
+                updatedIso = updated,
+                sourceUrl = sourceUrl,
+                linkedMediaUri = linkedMedia,
+                tags = tags.distinct()
+            ),
+            body = body
+        )
+    }
+
+    internal fun nowIsoUtc(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date())
+    }
+
+    private fun escapeYamlString(value: String): String {
+        return value
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+    }
+
+    private fun unquoteYamlString(value: String): String {
+        val trimmed = value.trim()
+        val unquoted = if (trimmed.length >= 2 &&
+            ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) ||
+                (trimmed.startsWith("'") && trimmed.endsWith("'")))
+        ) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        return unquoted
+            .replace("\\n", "\n")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+    }
+
+    private fun decodeBasicHtmlEntities(input: String): String {
+        return input
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        return raw.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "")
+            .trim()
+            .replace(Regex("\\s+"), "_")
+            .take(80)
+            .ifBlank { "Note_${System.currentTimeMillis()}" }
+    }
+
+    private fun resolveUniqueFile(dir: File, fileName: String): File {
+        val candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val stem = fileName.substringBeforeLast('.')
+        val ext = fileName.substringAfterLast('.', "")
+        var idx = 1
+        while (true) {
+            val next = File(dir, if (ext.isNotEmpty()) "${stem}_$idx.$ext" else "${stem}_$idx")
+            if (!next.exists()) return next
+            idx++
+        }
+    }
+}

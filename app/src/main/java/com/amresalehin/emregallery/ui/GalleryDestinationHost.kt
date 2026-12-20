@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
+import androidx.activity.BackEventCompat
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
@@ -54,7 +55,11 @@ fun GalleryDestinationHost(
     actions: MediaActionsController,
     modalState: GalleryModalState,
     onOpenInViewer: (MediaItem, List<MediaItem>) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isPredictiveBackActive: Boolean = false,
+    predictiveBackProgress: () -> Float = { 0f },
+    predictiveBackEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
+    predictivePeekDestination: Destination? = null
 ) {
     val baseDestination = navState.baseDestination
     val media = mediaState.media
@@ -94,10 +99,20 @@ fun GalleryDestinationHost(
         }
     }
 
+    val isHomeCollectionOverlay = baseDestination == Destination.HOME && navState.albumFilter != null
+    val albumsActive = baseDestination == Destination.ALBUMS
+    val filesActive = baseDestination == Destination.FILES
+    val peopleActive = baseDestination == Destination.PEOPLE
+    val homeActive = baseDestination == Destination.HOME && !isHomeCollectionOverlay
+
     // Retain AlbumsScreen off-screen once visited to preserve scroll and remembered UI state.
-    if (navState.hasOpenedAlbumsScreen || baseDestination == Destination.ALBUMS) {
+    if (navState.hasOpenedAlbumsScreen || albumsActive) {
         PersistentAlbumsHost(
-            albumsVisible = baseDestination == Destination.ALBUMS,
+            albumsVisible = albumsActive,
+            isPeekUnderlay = !albumsActive && predictivePeekDestination == Destination.ALBUMS,
+            isPredictiveForeground = albumsActive && isPredictiveBackActive,
+            predictiveBackProgress = predictiveBackProgress,
+            predictiveBackEdge = predictiveBackEdge,
             media = media,
             lockedVaultCount = mediaState.lockedVaultItems.size,
             isRefreshing = mediaState.isRefreshing,
@@ -111,15 +126,22 @@ fun GalleryDestinationHost(
     }
 
     // Retain FilesScreen off-screen once visited to preserve directory path, clipboard, and scroll state.
-    if (navState.hasOpenedFilesScreen || baseDestination == Destination.FILES) {
+    if (navState.hasOpenedFilesScreen || filesActive) {
         val filesBackEnabled = navState.destination == Destination.FILES &&
             !navState.showSidePanel &&
             !navState.isAlbumBrowserVisible
         PersistentFilesHost(
-            filesVisible = baseDestination == Destination.FILES,
+            filesVisible = filesActive,
+            isPeekUnderlay = !filesActive && predictivePeekDestination == Destination.FILES,
+            isPredictiveForeground = filesActive && isPredictiveBackActive,
+            predictiveBackProgress = predictiveBackProgress,
+            predictiveBackEdge = predictiveBackEdge,
             filesBackEnabled = filesBackEnabled,
             externalRefreshNonce = navState.filesRefreshNonce,
             scrollToTopNonce = filesScrollToTopNonce,
+            revealFilePath = navState.pendingRevealFilePath,
+            revealFileNonce = navState.pendingRevealFileNonce,
+            onConsumeRevealFile = { viewModel.navigation.consumePendingRevealFile() },
             bottomContentPadding = bottomContentPadding,
             viewModel = viewModel,
             actions = actions,
@@ -129,9 +151,13 @@ fun GalleryDestinationHost(
     }
 
     // Retain face-index and People UI state after the first visit.
-    if (navState.hasOpenedPeopleScreen || baseDestination == Destination.PEOPLE) {
+    if (navState.hasOpenedPeopleScreen || peopleActive) {
         PersistentPeopleHost(
-            peopleVisible = baseDestination == Destination.PEOPLE,
+            peopleVisible = peopleActive,
+            isPeekUnderlay = !peopleActive && predictivePeekDestination == Destination.PEOPLE,
+            isPredictiveForeground = peopleActive && isPredictiveBackActive,
+            predictiveBackProgress = predictiveBackProgress,
+            predictiveBackEdge = predictiveBackEdge,
             peopleMedia = visibleMediaState.peopleMedia.ifEmpty { visibleMediaState.homeVisibleMedia },
             isMediaCatalogReady = visibleMediaState.peopleMediaReady,
             activePersonId = navState.activePersonId,
@@ -141,11 +167,14 @@ fun GalleryDestinationHost(
         )
     }
 
-    val isHomeCollectionOverlay = baseDestination == Destination.HOME && navState.albumFilter != null
     // Keep the main Home grid permanently mounted and untouched by folder/album filters so
     // navigating away and back preserves its exact LazyListState index and pixel offset.
     PersistentHomeHost(
-        homeVisible = baseDestination == Destination.HOME && !isHomeCollectionOverlay,
+        homeVisible = homeActive,
+        isPeekUnderlay = !homeActive && predictivePeekDestination == Destination.HOME,
+        isPredictiveForeground = homeActive && isPredictiveBackActive,
+        predictiveBackProgress = predictiveBackProgress,
+        predictiveBackEdge = predictiveBackEdge,
         navState = navState,
         mediaState = mediaState,
         visibleMediaState = visibleMediaState,
@@ -173,7 +202,10 @@ fun GalleryDestinationHost(
             actions = actions,
             modalState = modalState,
             onOpenInViewer = onOpenInViewer,
-            onBack = onBack
+            onBack = onBack,
+            isPredictiveForeground = isPredictiveBackActive,
+            predictiveBackProgress = predictiveBackProgress,
+            predictiveBackEdge = predictiveBackEdge
         )
     }
 
@@ -181,8 +213,13 @@ fun GalleryDestinationHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .zIndex(if (isPredictiveBackActive) 3f else 2f)
+                .predictiveBackForegroundLayer(
+                    active = isPredictiveBackActive,
+                    progressProvider = predictiveBackProgress,
+                    edgeProvider = predictiveBackEdge
+                )
                 .background(MaterialTheme.colorScheme.background)
-                .zIndex(2f)
         ) {
     when (baseDestination) {
         Destination.HOME,
@@ -456,12 +493,12 @@ fun GalleryDestinationHost(
                             id = System.currentTimeMillis(),
                             uri = savedUri,
                             name = result.savedPaths.firstOrNull()?.substringAfterLast('/') ?: "Edited Image",
-                            mimeType = "image/jpeg",
+                            mimeType = result.savedMimeType,
                             dateAddedSeconds = System.currentTimeMillis() / 1000L,
                             dateTakenMillis = System.currentTimeMillis(),
                             sizeBytes = result.totalOutputBytes,
-                            width = 0,
-                            height = 0,
+                            width = result.savedWidth,
+                            height = result.savedHeight,
                             relativePath = "Pictures/EmreGallery/ImageToolbox",
                             isVideo = false
                         )
@@ -611,6 +648,7 @@ fun GalleryDestinationHost(
         Destination.BACKUP_RESTORE,
         Destination.STORAGE_DATA,
         Destination.METADATA_SETTINGS,
+        Destination.SEARCH_SETTINGS,
         Destination.ABOUT,
         Destination.MEDIA_INBOX,
         Destination.SEARCH -> GalleryUtilityDestinationHost(
@@ -634,6 +672,10 @@ fun GalleryDestinationHost(
 @Composable
 private fun PersistentAlbumsHost(
     albumsVisible: Boolean,
+    isPeekUnderlay: Boolean = false,
+    isPredictiveForeground: Boolean = false,
+    predictiveBackProgress: () -> Float = { 0f },
+    predictiveBackEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     media: List<MediaItem>,
     lockedVaultCount: Int,
     isRefreshing: Boolean,
@@ -646,14 +688,26 @@ private fun PersistentAlbumsHost(
 ) {
     val collections by viewModel.prefsSlices.collections.collectAsStateWithLifecycle()
     val generalPrefs by viewModel.prefsSlices.general.collectAsStateWithLifecycle()
+    val showLayer = albumsVisible || isPeekUnderlay
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(when {
+                isPredictiveForeground -> 3f
+                albumsVisible -> 1f
+                isPeekUnderlay -> 0.5f
+                else -> -1f
+            })
             .graphicsLayer {
-                alpha = if (albumsVisible) 1f else 0f
-                translationX = if (albumsVisible) 0f else size.width * 2f
+                alpha = if (showLayer) 1f else 0f
+                translationX = if (showLayer) 0f else size.width * 2f
             }
-            .zIndex(if (albumsVisible) 1f else -1f)
+            .predictiveBackForegroundLayer(
+                active = isPredictiveForeground,
+                progressProvider = predictiveBackProgress,
+                edgeProvider = predictiveBackEdge
+            )
+            .background(MaterialTheme.colorScheme.background)
     ) {
         AlbumsScreen(
             media = media,
@@ -692,29 +746,51 @@ private fun PersistentAlbumsHost(
 @Composable
 private fun PersistentFilesHost(
     filesVisible: Boolean,
+    isPeekUnderlay: Boolean = false,
+    isPredictiveForeground: Boolean = false,
+    predictiveBackProgress: () -> Float = { 0f },
+    predictiveBackEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     filesBackEnabled: Boolean,
     externalRefreshNonce: Int,
     scrollToTopNonce: Int,
+    revealFilePath: String?,
+    revealFileNonce: Int,
+    onConsumeRevealFile: () -> Unit,
     bottomContentPadding: Dp,
     viewModel: GalleryViewModel,
     actions: MediaActionsController,
     onOpenInViewer: (MediaItem, List<MediaItem>) -> Unit,
     onBack: () -> Unit
 ) {
+    val showLayer = filesVisible || isPeekUnderlay
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(when {
+                isPredictiveForeground -> 3f
+                filesVisible -> 1f
+                isPeekUnderlay -> 0.5f
+                else -> -1f
+            })
             .graphicsLayer {
-                alpha = if (filesVisible) 1f else 0f
-                translationX = if (filesVisible) 0f else size.width * 2f
+                alpha = if (showLayer) 1f else 0f
+                translationX = if (showLayer) 0f else size.width * 2f
             }
-            .zIndex(if (filesVisible) 1f else -1f)
+            .predictiveBackForegroundLayer(
+                active = isPredictiveForeground,
+                progressProvider = predictiveBackProgress,
+                edgeProvider = predictiveBackEdge
+            )
+            .background(MaterialTheme.colorScheme.background)
     ) {
         FilesScreen(
             isVisible = filesVisible,
             isBackActive = filesBackEnabled,
             externalRefreshNonce = externalRefreshNonce,
             scrollToTopNonce = scrollToTopNonce,
+            revealFilePath = revealFilePath,
+            revealFileNonce = revealFileNonce,
+            onConsumeRevealFile = onConsumeRevealFile,
             bottomContentPadding = bottomContentPadding,
             onOpenMenu = { viewModel.navigation.setSidePanelVisible(true) },
             onGlobalNavigationVisibilityChanged = { viewModel.navigation.setFilesGlobalNavigation(it) },
@@ -730,6 +806,10 @@ private fun PersistentFilesHost(
 @Composable
 private fun PersistentPeopleHost(
     peopleVisible: Boolean,
+    isPeekUnderlay: Boolean = false,
+    isPredictiveForeground: Boolean = false,
+    predictiveBackProgress: () -> Float = { 0f },
+    predictiveBackEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     peopleMedia: List<MediaItem>,
     isMediaCatalogReady: Boolean,
     activePersonId: String?,
@@ -738,14 +818,26 @@ private fun PersistentPeopleHost(
     onBack: () -> Unit
 ) {
     val homeAndCollections by viewModel.prefsSlices.homeAndCollections.collectAsStateWithLifecycle()
+    val showLayer = peopleVisible || isPeekUnderlay
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(when {
+                isPredictiveForeground -> 3f
+                peopleVisible -> 1f
+                isPeekUnderlay -> 0.5f
+                else -> -1f
+            })
             .graphicsLayer {
-                alpha = if (peopleVisible) 1f else 0f
-                translationX = if (peopleVisible) 0f else size.width * 2f
+                alpha = if (showLayer) 1f else 0f
+                translationX = if (showLayer) 0f else size.width * 2f
             }
-            .zIndex(if (peopleVisible) 1f else -1f)
+            .predictiveBackForegroundLayer(
+                active = isPredictiveForeground,
+                progressProvider = predictiveBackProgress,
+                edgeProvider = predictiveBackEdge
+            )
+            .background(MaterialTheme.colorScheme.background)
     ) {
         PeopleScreen(
             media = peopleMedia,
@@ -768,6 +860,10 @@ private fun PersistentPeopleHost(
 @Composable
 private fun PersistentHomeHost(
     homeVisible: Boolean,
+    isPeekUnderlay: Boolean = false,
+    isPredictiveForeground: Boolean = false,
+    predictiveBackProgress: () -> Float = { 0f },
+    predictiveBackEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     navState: GalleryNavigationState,
     mediaState: MediaLibraryState,
     visibleMediaState: VisibleMediaUiState,
@@ -782,14 +878,26 @@ private fun PersistentHomeHost(
     val homeAndCollections by viewModel.prefsSlices.homeAndCollections.collectAsStateWithLifecycle()
     val media = mediaState.media
     val homePresentation = homeAndCollections.home
+    val showLayer = homeVisible || isPeekUnderlay
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(when {
+                isPredictiveForeground -> 3f
+                homeVisible -> 1f
+                isPeekUnderlay -> 0.5f
+                else -> -1f
+            })
             .graphicsLayer {
-                alpha = if (homeVisible) 1f else 0f
-                translationX = if (homeVisible) 0f else size.width * 2f
+                alpha = if (showLayer) 1f else 0f
+                translationX = if (showLayer) 0f else size.width * 2f
             }
-            .zIndex(if (homeVisible) 1f else -1f)
+            .predictiveBackForegroundLayer(
+                active = isPredictiveForeground,
+                progressProvider = predictiveBackProgress,
+                edgeProvider = predictiveBackEdge
+            )
+            .background(MaterialTheme.colorScheme.background)
     ) {
         HomeScreen(
             isVisible = homeVisible,
@@ -860,15 +968,23 @@ private fun CollectionMediaHost(
     actions: MediaActionsController,
     modalState: GalleryModalState,
     onOpenInViewer: (MediaItem, List<MediaItem>) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isPredictiveForeground: Boolean = false,
+    predictiveBackProgress: () -> Float = { 0f },
+    predictiveBackEdge: () -> Int = { BackEventCompat.EDGE_LEFT }
 ) {
     val homeAndCollections by viewModel.prefsSlices.homeAndCollections.collectAsStateWithLifecycle()
     val media = mediaState.media
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(if (isPredictiveForeground) 3f else 2f)
+            .predictiveBackForegroundLayer(
+                active = isPredictiveForeground,
+                progressProvider = predictiveBackProgress,
+                edgeProvider = predictiveBackEdge
+            )
             .background(MaterialTheme.colorScheme.background)
-            .zIndex(2f)
     ) {
         key(
             activeCollectionMediaType ?: "collection-grid",

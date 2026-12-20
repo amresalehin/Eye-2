@@ -1,0 +1,88 @@
+package com.amresalehin.emregallery.pkm
+
+import com.amresalehin.emregallery.semantic.MediaKnowledgeDocumentBuilder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class UnifiedKnowledgeAndCompactorTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun pathContainmentAndIgnoredDirectories_preventFileBrainPitfalls() {
+        assertTrue(UnifiedKnowledgeIndexer.isPathInsideRoot("/docs/sub/a.md", "/docs"))
+        assertFalse(UnifiedKnowledgeIndexer.isPathInsideRoot("/docs_archive/a.md", "/docs"))
+        assertTrue(UnifiedKnowledgeIndexer.isIgnoredDirectoryName(".git"))
+        assertTrue(UnifiedKnowledgeIndexer.isIgnoredDirectoryName(".ts"))
+        assertTrue(UnifiedKnowledgeIndexer.isIgnoredDirectoryName("node_modules"))
+        assertFalse(UnifiedKnowledgeIndexer.isIgnoredDirectoryName("Notes"))
+
+        val f = File(tempFolder.root, "study.md").apply { writeText("Hello PKM") }
+        val fp = UnifiedKnowledgeIndexer.fastFingerprint(f)
+        assertTrue(UnifiedKnowledgeIndexer.evaluateFileForIndexing(f, null).shouldIndex)
+        assertFalse(UnifiedKnowledgeIndexer.evaluateFileForIndexing(f, fp).shouldIndex)
+    }
+
+    @Test
+    fun buildForFile_enforcesMaxChunkCapAndTypedUris() {
+        val hugeText = (1..2000).joinToString(" ") { "word$it" }
+        val uri = KnowledgeUri.forNote("/storage/emulated/0/EmreVault/notes/huge.md")
+        assertEquals(KnowledgeKind.NOTE, KnowledgeUri.kindOf(uri))
+
+        val doc = MediaKnowledgeDocumentBuilder.buildForFile(
+            canonicalUri = uri,
+            fileName = "huge.md",
+            extractedText = hugeText,
+            tags = listOf("study"),
+            chunkWordLimit = 80,
+            chunkWordOverlap = 15,
+            maxChunks = 5
+        )
+        assertEquals(5, doc.chunks.size)
+        assertTrue(doc.fullText.contains("Tags: study"))
+    }
+
+    @Test
+    fun rrfFusion_boostsItemsPresentInBothLexicalAndSemanticRankings() {
+        val lex = listOf(
+            UnifiedKnowledgeHit("note:///a.md", KnowledgeKind.NOTE, "a.md", "match a", 0f),
+            UnifiedKnowledgeHit("file:///b.pdf", KnowledgeKind.FILE, "b.pdf", "match b", 0f)
+        )
+        val sem = listOf(
+            UnifiedKnowledgeHit("file:///b.pdf", KnowledgeKind.FILE, "b.pdf", "", 0f),
+            UnifiedKnowledgeHit("content://media/1", KnowledgeKind.MEDIA, "1.jpg", "ocr hit", 0f)
+        )
+        val fused = UnifiedKnowledgeIndexer.fuseLexicalAndSemantic(lex, sem)
+        assertEquals("file:///b.pdf", fused.first().uri)
+        assertEquals(2, fused.first().lexicalRank)
+        assertEquals(1, fused.first().semanticRank)
+    }
+
+    @Test
+    fun contextCompactor_scalesByRamAndEnforcesPromptBudget() {
+        assertEquals(512, ContextCompactor.recommendContextWindowTokens(3L * 1024 * 1024 * 1024))
+        assertEquals(1024, ContextCompactor.recommendContextWindowTokens(5L * 1024 * 1024 * 1024))
+        assertEquals(2048, ContextCompactor.recommendContextWindowTokens(8L * 1024 * 1024 * 1024))
+
+        val longChunk = "Sentence. ".repeat(400)
+        val prompt = ContextCompactor.buildGroundedPrompt(
+            userQuery = "Summarize key criteria",
+            rankedChunks = listOf(
+                GroundedContextChunk("note:///1.md", "Cardio", longChunk, 0.91f),
+                GroundedContextChunk("note:///2.md", "Renal", longChunk, 0.85f)
+            ),
+            contextWindowTokens = 1024,
+            requestedMaxPredictTokens = 256
+        )
+        assertTrue(prompt.formattedPrompt.contains("[CONTEXT_START]"))
+        assertTrue(prompt.formattedPrompt.contains("[CONTEXT_END]"))
+        assertTrue(prompt.includedCitations.isNotEmpty())
+        assertTrue(prompt.estimatedTokens < 1024)
+    }
+}

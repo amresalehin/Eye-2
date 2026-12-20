@@ -125,7 +125,15 @@ class SemanticEmbeddingStore(context: Context) : SQLiteOpenHelper(
         embedding: FloatArray,
         modelId: String = SemanticSearchConstants.MODEL_ID
     ) {
+        if (embedding.isEmpty() || embedding.any { !it.isFinite() }) {
+            recordFailure(mediaUri, modelId, "Invalid non-finite or empty embedding")
+            return
+        }
         val normalized = SemanticVectorMath.l2Normalize(embedding)
+        if (normalized.all { it == 0f }) {
+            recordFailure(mediaUri, modelId, "Zero-norm embedding")
+            return
+        }
         val cv = ContentValues().apply {
             put("media_uri", mediaUri)
             put("model_id", modelId)
@@ -134,8 +142,14 @@ class SemanticEmbeddingStore(context: Context) : SQLiteOpenHelper(
             put("indexed_at_millis", System.currentTimeMillis())
         }
         val db = writableDatabase
-        db.insertWithOnConflict(TABLE_EMBEDDINGS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        db.delete(TABLE_FAILED, "media_uri = ? AND model_id = ?", arrayOf(mediaUri, modelId))
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(TABLE_EMBEDDINGS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.delete(TABLE_FAILED, "media_uri = ? AND model_id = ?", arrayOf(mediaUri, modelId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
 
         // Update in-memory cache incrementally if already loaded for this model
         val currentCache = vectorCache
@@ -255,13 +269,27 @@ class SemanticEmbeddingStore(context: Context) : SQLiteOpenHelper(
         limit: Int = SemanticSearchConstants.DEFAULT_MAX_RESULTS,
         modelId: String = SemanticSearchConstants.MODEL_ID
     ): List<SemanticSearchHit> {
-        if (limit <= 0 || queryEmbedding.isEmpty()) return emptyList()
+        if (queryEmbedding.isEmpty()) return emptyList()
         val vectors = loadAllQuantizedVectors(modelId)
         if (vectors.isEmpty()) return emptyList()
 
         val qNorm = SemanticVectorMath.l2Normalize(queryEmbedding)
         if (qNorm.all { it == 0f }) return emptyList()
         val qQuant = SemanticVectorMath.quantizeInt8(qNorm)
+        val uncapped = limit <= 0 || limit == Int.MAX_VALUE
+        if (uncapped) {
+            val allHits = ArrayList<SemanticSearchHit>(128)
+            for ((uri, vec) in vectors) {
+                if (candidateUris != null && uri !in candidateUris) continue
+                if (vec.dim != qQuant.dim) continue
+                val sim = SemanticVectorMath.dotProductQuantized(qQuant, vec)
+                if (sim >= minSimilarity) {
+                    allHits.add(SemanticSearchHit(mediaUri = uri, similarity = sim))
+                }
+            }
+            allHits.sortByDescending { it.similarity }
+            return allHits
+        }
         val topHits = ArrayList<SemanticSearchHit>(minOf(limit + 1, 256))
         var minTopSim = minSimilarity
         for ((uri, vec) in vectors) {
@@ -275,19 +303,6 @@ class SemanticEmbeddingStore(context: Context) : SQLiteOpenHelper(
             }
         }
         return topHits
-    }
-
-    /**
-     * Returns a map of L2-normalized Float32 visual embeddings for [modelId].
-     * Prefer [getAllQuantizedVectors] on large galleries to avoid Float32 expansion.
-     */
-    fun getAllVectors(modelId: String = SemanticSearchConstants.MODEL_ID): Map<String, FloatArray> {
-        val quantized = loadAllQuantizedVectors(modelId)
-        val out = HashMap<String, FloatArray>(quantized.size)
-        for ((uri, qv) in quantized) {
-            out[uri] = SemanticVectorMath.dequantizeInt8(qv)
-        }
-        return out
     }
 
     /**
@@ -332,6 +347,7 @@ class SemanticEmbeddingStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    @Synchronized
     fun trimCache() {
         vectorCache = null
     }

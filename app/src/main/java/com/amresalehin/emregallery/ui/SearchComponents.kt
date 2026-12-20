@@ -1,21 +1,19 @@
 package com.amresalehin.emregallery.ui
 
-import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.*
@@ -79,8 +77,8 @@ fun searchDividerColor(@Suppress("UNUSED_PARAMETER") isDark: Boolean): Color =
 
 /**
  * Compact, single-row rounded capsule search bar.
- * Contains: Back button inside leading edge, Search icon, text input with visible caret,
- * Clear button (when query is non-empty), and Filter funnel button inside the trailing edge.
+ * Contains: Back button, Search icon, text input, optional Clear button, and an always-visible
+ * Search options button. Search options remain accessible in Discovery, Typing, and Results states.
  */
 @Composable
 fun SearchBarCapsule(
@@ -89,6 +87,8 @@ fun SearchBarCapsule(
     onSearchSubmit: (String) -> Unit,
     onClearQuery: () -> Unit,
     onBack: () -> Unit,
+    // Retained for source compatibility; Search options are now available in every search stage.
+    @Suppress("UNUSED_PARAMETER")
     showResultActions: Boolean = false,
     onOpenViewOptionsSheet: () -> Unit = {},
     focusRequester: FocusRequester,
@@ -200,21 +200,20 @@ fun SearchBarCapsule(
             }
 
 
-            // Open the same View, Sort and Group settings sheet used by Home.
-            if (showResultActions) {
-                IconButton(
-                    onClick = onOpenViewOptionsSheet,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("search_view_options_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "View and sort options",
-                        tint = textColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+            // Keep Search options reachable before a query is submitted as well as in results.
+            // This opens the existing options sheet without changing or submitting the query.
+            IconButton(
+                onClick = onOpenViewOptionsSheet,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("search_view_options_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = "Search options",
+                    tint = textColor,
+                    modifier = Modifier.size(20.dp)
+                )
             }
 
 
@@ -534,6 +533,25 @@ fun SearchFilterChipsRow(
             contentDescription = "Date range",
             showLabel = isTimeSelected,
             testTag = "filter_pill_date",
+            textColor = textColor,
+            secondaryText = secondaryText,
+            cardSurface = cardSurface,
+            selectedSurface = selectedSurface,
+            dividerCol = dividerCol
+        )
+
+        // 10b. VAULT Pill
+        val isVaultSelected = filterState.vaultOnly
+        SearchFilterPill(
+            label = "Vault",
+            isSelected = isVaultSelected,
+            onToggle = {
+                onFilterChange(filterState.copy(vaultOnly = !isVaultSelected))
+            },
+            icon = Icons.Outlined.FolderCopy,
+            contentDescription = "Vault notes",
+            showLabel = true,
+            testTag = "filter_pill_vault",
             textColor = textColor,
             secondaryText = secondaryText,
             cardSurface = cardSurface,
