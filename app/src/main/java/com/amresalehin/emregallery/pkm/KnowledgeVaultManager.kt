@@ -232,6 +232,36 @@ object KnowledgeVaultManager {
     }
 
     /**
+     * Ensures today's `daily/YYYY-MM-DD.md` note exists on disk and returns it for editing.
+     */
+    fun ensureDailyNoteFile(
+        context: Context,
+        dateMillis: Long = System.currentTimeMillis(),
+        vaultRootOverride: File? = null
+    ): File {
+        val root = vaultRootOverride ?: resolveVaultRoot(context)
+        val dailyDir = File(root, "daily").apply { mkdirs() }
+        val dayStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(dateMillis))
+        val dailyFile = File(dailyDir, "$dayStamp.md")
+        if (!dailyFile.exists()) {
+            val meta = VaultNoteMetadata(
+                title = "Daily Note $dayStamp",
+                tags = listOf("daily")
+            )
+            val initialContent = renderMarkdownWithFrontmatter(meta, "# $dayStamp\n\n")
+            dailyFile.writeText(initialContent, Charsets.UTF_8)
+            runCatching {
+                KnowledgeLinkStore.getInstance(context).syncLinksFromText(
+                    sourceUri = KnowledgeUri.forNote(dailyFile.absolutePath),
+                    text = initialContent
+                )
+                KnowledgeLinkEvents.notifyChanged()
+            }
+        }
+        return dailyFile
+    }
+
+    /**
      * Appends a timestamped entry to today's `daily/YYYY-MM-DD.md` note.
      */
     fun appendToDailyNote(

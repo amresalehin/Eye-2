@@ -411,12 +411,10 @@ fun FilesScreen(
 
     // Dedicated full-screen power tool destination
     var activeToolScreen by remember { mutableStateOf<FileExplorerToolScreen?>(null) }
-    var showDailyNoteDialog by remember { mutableStateOf(false) }
     var showNewVaultNoteDialog by remember { mutableStateOf(false) }
     var sidecarTarget by remember { mutableStateOf<FileEntry?>(null) }
-    var activeMarkdownFile by remember { mutableStateOf<File?>(null) }
     var vaultNoteCount by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isVisible, showDailyNoteDialog) {
+    LaunchedEffect(isVisible) {
         if (isVisible) {
             vaultNoteCount = withContext(Dispatchers.IO) {
                 com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
@@ -864,11 +862,6 @@ fun FilesScreen(
         }
         if (entry.name.lowercase(Locale.ROOT).endsWith(FileExplorerToolsEngine.ENCRYPTED_EXTENSION)) {
             passphraseTarget = entry to true
-            return
-        }
-        val lowerName = entry.name.lowercase(Locale.ROOT)
-        if (lowerName.endsWith(".md") || lowerName.endsWith(".markdown")) {
-            activeMarkdownFile = File(entry.path)
             return
         }
         when (FileExplorerHardening.resolveOpenStrategy(entry)) {
@@ -1414,8 +1407,8 @@ fun FilesScreen(
                                     }
                                 }
                                 onShowMessage(
-                                    if (added) "Added '${entry.name}' to Knowledge Index"
-                                    else "Removed '${entry.name}' from Knowledge Index"
+                                    if (added) "Added "${entry.name}" to Knowledge Index"
+                                    else "Removed "${entry.name}" from Knowledge Index"
                                 )
                             }
                         },
@@ -1510,7 +1503,18 @@ fun FilesScreen(
                                         )
                                     },
                                     onOpenDailyNote = {
-                                        showDailyNoteDialog = true
+                                        scope.launch {
+                                            val dailyFile = withContext(Dispatchers.IO) {
+                                                com.amresalehin.emregallery.pkm.KnowledgeVaultManager.ensureDailyNoteFile(context)
+                                            }
+                                            val dailyEntry = withContext(Dispatchers.IO) {
+                                                FileExplorerEngine.toFileEntry(dailyFile)
+                                            }
+                                            vaultNoteCount = withContext(Dispatchers.IO) {
+                                                com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+                                            }
+                                            onOpenFileInViewer(dailyEntry, FileViewerMode.TEXT)
+                                        }
                                     }
                                 )
                             }
@@ -2043,19 +2047,6 @@ fun FilesScreen(
         )
     }
 
-    if (showDailyNoteDialog) {
-        DailyNoteQuickCaptureDialog(
-            onDismiss = { showDailyNoteDialog = false },
-            onSaved = {
-                scope.launch {
-                    vaultNoteCount = withContext(Dispatchers.IO) {
-                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
-                    }
-                }
-            }
-        )
-    }
-
     sidecarTarget?.let { entry ->
         FileSidecarEditorDialog(
             file = File(entry.path),
@@ -2064,7 +2055,7 @@ fun FilesScreen(
         )
     }
 
-    if (showNewVaultNoteDialog || activeMarkdownFile != null) {
+    if (showNewVaultNoteDialog) {
         val vaultRoot = remember(context) {
             com.amresalehin.emregallery.pkm.KnowledgeVaultManager.resolveVaultRoot(context)
         }
@@ -2072,34 +2063,63 @@ fun FilesScreen(
             val cur = File(currentPath)
             if (cur.absolutePath.startsWith(vaultRoot.absolutePath)) cur else null
         }
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = {
-                showNewVaultNoteDialog = false
-                activeMarkdownFile = null
+        var noteTitle by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewVaultNoteDialog = false },
+            title = { Text("New Vault Note") },
+            text = {
+                OutlinedTextField(
+                    value = noteTitle,
+                    onValueChange = { noteTitle = it },
+                    placeholder = { Text("Note title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             },
-            properties = androidx.compose.ui.window.DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            VaultNoteEditorScreen(
-                existingFile = activeMarkdownFile,
-                targetDir = if (activeMarkdownFile == null) targetVaultDir else null,
-                startInEditMode = activeMarkdownFile == null,
-                onBack = {
-                    showNewVaultNoteDialog = false
-                    activeMarkdownFile = null
-                },
-                onSaved = { savedFile ->
-                    triggerRefresh(listOf(savedFile.absolutePath))
-                    scope.launch {
-                        vaultNoteCount = withContext(Dispatchers.IO) {
-                            com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleanTitle = noteTitle.trim().ifBlank { "Untitled Note" }
+                        showNewVaultNoteDialog = false
+                        scope.launch {
+                            val savedFile = withContext(Dispatchers.IO) {
+                                val appCtx = context.applicationContext
+                                if (targetVaultDir != null && targetVaultDir.exists() && targetVaultDir.isDirectory) {
+                                    com.amresalehin.emregallery.pkm.KnowledgeVaultManager.saveMarkdownNote(
+                                        context = appCtx,
+                                        title = cleanTitle,
+                                        body = "# $cleanTitle\n\n",
+                                        subFolder = "",
+                                        vaultRootOverride = targetVaultDir
+                                    )
+                                } else {
+                                    com.amresalehin.emregallery.pkm.KnowledgeVaultManager.saveMarkdownNote(
+                                        context = appCtx,
+                                        title = cleanTitle,
+                                        body = "# $cleanTitle\n\n"
+                                    )
+                                }
+                            }
+                            val entry = withContext(Dispatchers.IO) {
+                                FileExplorerEngine.toFileEntry(savedFile)
+                            }
+                            triggerRefresh(listOf(savedFile.absolutePath))
+                            vaultNoteCount = withContext(Dispatchers.IO) {
+                                com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.countVaultNotes(context)
+                            }
+                            onOpenFileInViewer(entry, FileViewerMode.TEXT)
                         }
                     }
+                ) {
+                    Text("Create")
                 }
-            )
-        }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewVaultNoteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     createDialogIsFolder?.let { isFolder ->

@@ -1,7 +1,6 @@
 package com.amresalehin.emregallery.ui
 
 import android.content.Intent
-import android.os.Environment
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -69,7 +68,6 @@ import com.amresalehin.emregallery.pkm.SidecarTag
 import com.amresalehin.emregallery.pkm.TagSpacesSidecarCodec
 import com.amresalehin.emregallery.pkm.UnifiedKnowledgeHit
 import com.amresalehin.emregallery.pkm.VaultGroundedQaEngine
-import com.amresalehin.emregallery.pkm.VaultNoteMetadata
 import com.amresalehin.emregallery.pkm.VaultQaAnswer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,217 +80,6 @@ internal fun isInAppEditableTextFile(file: File): Boolean {
 }
 
 @Composable
-fun DailyNoteQuickCaptureDialog(
-    onDismiss: () -> Unit,
-    onSaved: (File) -> Unit = {}
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var noteText by remember { mutableStateOf("") }
-    var tagsText by remember { mutableStateOf("") }
-    var isSaving by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.Edit,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        title = {
-            Text(
-                text = "Daily Note",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    placeholder = { Text("Capture a thought, [[link]], or #tag…") },
-                    minLines = 3,
-                    maxLines = 6,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = tagsText,
-                    onValueChange = { tagsText = it },
-                    placeholder = { Text("Tags (optional, comma-separated)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = noteText.trim()
-                    if (trimmed.isEmpty() || isSaving) return@Button
-                    isSaving = true
-                    val parsedTags = tagsText.split(',', ' ')
-                        .map { it.trim().removePrefix("#") }
-                        .filter { it.isNotEmpty() }
-                    scope.launch {
-                        val savedFile = withContext(Dispatchers.IO) {
-                            KnowledgeVaultManager.appendToDailyNote(
-                                context = context.applicationContext,
-                                entryText = trimmed,
-                                tags = parsedTags
-                            )
-                        }
-                        isSaving = false
-                        Toast.makeText(
-                            context,
-                            "Appended to ${savedFile.name}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        onSaved(savedFile)
-                        onDismiss()
-                    }
-                },
-                enabled = noteText.isNotBlank() && !isSaving,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                )
-            ) {
-                Text(if (isSaving) "Saving…" else "Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (!isSaving) onDismiss() }) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    )
-}
-
-@Composable
-fun NewVaultNoteDialog(
-    targetDir: File? = null,
-    onDismiss: () -> Unit,
-    onCreated: (File) -> Unit = {}
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var titleText by remember { mutableStateOf("") }
-    var bodyText by remember { mutableStateOf("") }
-    var tagsText by remember { mutableStateOf("") }
-    var isSaving by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.FolderCopy,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        title = {
-            Text(
-                text = "New Vault Note",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = titleText,
-                    onValueChange = { titleText = it },
-                    placeholder = { Text("Note title") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = bodyText,
-                    onValueChange = { bodyText = it },
-                    placeholder = { Text("Write in Markdown, [[wikilinks]], or #tags…") },
-                    minLines = 4,
-                    maxLines = 8,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = tagsText,
-                    onValueChange = { tagsText = it },
-                    placeholder = { Text("Tags (optional, comma-separated)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val cleanTitle = titleText.trim()
-                    if (cleanTitle.isEmpty() || isSaving) return@Button
-                    isSaving = true
-                    val parsedTags = tagsText.split(',', ' ')
-                        .map { it.trim().removePrefix("#") }
-                        .filter { it.isNotEmpty() }
-                    scope.launch {
-                        val savedFile = withContext(Dispatchers.IO) {
-                            val appCtx = context.applicationContext
-                            if (targetDir != null && targetDir.exists() && targetDir.isDirectory) {
-                                KnowledgeVaultManager.saveMarkdownNote(
-                                    context = appCtx,
-                                    title = cleanTitle,
-                                    body = bodyText.trim(),
-                                    tags = parsedTags,
-                                    subFolder = "",
-                                    vaultRootOverride = targetDir
-                                )
-                            } else {
-                                KnowledgeVaultManager.saveMarkdownNote(
-                                    context = appCtx,
-                                    title = cleanTitle,
-                                    body = bodyText.trim(),
-                                    tags = parsedTags
-                                )
-                            }
-                        }
-                        isSaving = false
-                        Toast.makeText(context, "Created ${savedFile.name}", Toast.LENGTH_SHORT).show()
-                        onCreated(savedFile)
-                        onDismiss()
-                    }
-                },
-                enabled = titleText.isNotBlank() && !isSaving,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                )
-            ) {
-                Text(if (isSaving) "Saving…" else "Create")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (!isSaving) onDismiss() }) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    )
-}
-
-@Composable
 fun VaultFolderPickerDialog(
     currentPath: String,
     onDismiss: () -> Unit,
@@ -300,130 +87,49 @@ fun VaultFolderPickerDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sharedDocumentsVault = remember {
-        File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-            "EmreVault"
-        ).absolutePath
+    val storageRoot = remember {
+        com.amresalehin.emregallery.files.FileExplorerEngine.primaryStorageRootPath()
     }
-    var pathInput by remember(currentPath) { mutableStateOf(currentPath) }
-    var isSaving by remember { mutableStateOf(false) }
+    val initialPath = remember(currentPath, storageRoot) {
+        val currentDir = File(currentPath)
+        if (currentPath.isNotBlank() &&
+            currentDir.exists() &&
+            currentDir.isDirectory &&
+            currentDir.canRead() &&
+            currentDir.absolutePath.startsWith(storageRoot)
+        ) {
+            currentDir.absolutePath
+        } else {
+            storageRoot
+        }
+    }
 
-    AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.Folder,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        title = {
-            Text(
-                text = "Vault Folder",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = pathInput,
-                    onValueChange = { pathInput = it },
-                    label = { Text("Folder path") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { pathInput = sharedDocumentsVault },
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Documents",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val defaultDir = File(
-                                context.applicationContext.filesDir,
-                                "EmreVault"
-                            )
-                            pathInput = defaultDir.absolutePath
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "App Default",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+    FolderPickerDialog(
+        initialPath = initialPath,
+        title = "Vault Folder",
+        onSelect = { chosen ->
+            val trimmed = chosen.trim()
+            if (trimmed.isEmpty()) return@FolderPickerDialog
+            scope.launch {
+                val success = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val target = File(trimmed)
+                        if (!target.exists()) target.mkdirs()
+                        if (!target.exists() || !target.isDirectory) return@runCatching false
+                        KnowledgeVaultManager.setCustomVaultRoot(context.applicationContext, target.absolutePath)
+                        KnowledgeLinkEvents.notifyChanged()
+                        true
+                    }.getOrDefault(false)
+                }
+                if (success) {
+                    Toast.makeText(context, "Vault folder updated", Toast.LENGTH_SHORT).show()
+                    onUpdated()
+                } else {
+                    Toast.makeText(context, "Could not access folder", Toast.LENGTH_SHORT).show()
                 }
             }
         },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = pathInput.trim()
-                    if (trimmed.isEmpty() || isSaving) return@Button
-                    isSaving = true
-                    scope.launch {
-                        val success = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val target = File(trimmed)
-                                if (!target.exists()) target.mkdirs()
-                                if (!target.exists() || !target.isDirectory) return@runCatching false
-                                KnowledgeVaultManager.setCustomVaultRoot(context.applicationContext, target.absolutePath)
-                                KnowledgeLinkEvents.notifyChanged()
-                                true
-                            }.getOrDefault(false)
-                        }
-                        isSaving = false
-                        if (success) {
-                            Toast.makeText(context, "Vault folder updated", Toast.LENGTH_SHORT).show()
-                            onUpdated()
-                        } else {
-                            Toast.makeText(context, "Could not access folder", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                enabled = pathInput.isNotBlank() && !isSaving,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                )
-            ) {
-                Text(if (isSaving) "Saving…" else "Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (!isSaving) onDismiss() }) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        onDismiss = onDismiss
     )
 }
 
@@ -434,122 +140,34 @@ fun AddIndexedFolderDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val documentsPath = remember {
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
+    val storageRoot = remember {
+        com.amresalehin.emregallery.files.FileExplorerEngine.primaryStorageRootPath()
     }
-    val downloadsPath = remember {
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-    }
-    var pathInput by remember { mutableStateOf(documentsPath) }
-    var isSaving by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.Folder,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        title = {
-            Text(
-                text = "Add Local Folder",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = pathInput,
-                    onValueChange = { pathInput = it },
-                    label = { Text("Folder path") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { pathInput = documentsPath },
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Documents",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+    FolderPickerDialog(
+        initialPath = storageRoot,
+        title = "Add Local Folder",
+        onSelect = { chosen ->
+            val trimmed = chosen.trim()
+            if (trimmed.isEmpty()) return@FolderPickerDialog
+            scope.launch {
+                val addedDir = withContext(Dispatchers.IO) {
+                    val dir = File(trimmed)
+                    if (KnowledgeVaultManager.addIndexedFolder(context.applicationContext, dir.absolutePath)) {
+                        dir
+                    } else {
+                        null
                     }
-                    OutlinedButton(
-                        onClick = { pathInput = downloadsPath },
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Downloads",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                }
+                if (addedDir != null) {
+                    Toast.makeText(context, "Added ${addedDir.name}", Toast.LENGTH_SHORT).show()
+                    onAdded(addedDir)
+                } else {
+                    Toast.makeText(context, "Folder not found or inaccessible", Toast.LENGTH_SHORT).show()
                 }
             }
         },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = pathInput.trim()
-                    if (trimmed.isEmpty() || isSaving) return@Button
-                    isSaving = true
-                    scope.launch {
-                        val addedDir = withContext(Dispatchers.IO) {
-                            val dir = File(trimmed)
-                            if (KnowledgeVaultManager.addIndexedFolder(context.applicationContext, dir.absolutePath)) {
-                                dir
-                            } else {
-                                null
-                            }
-                        }
-                        isSaving = false
-                        if (addedDir != null) {
-                            Toast.makeText(context, "Added ${addedDir.name}", Toast.LENGTH_SHORT).show()
-                            onAdded(addedDir)
-                        } else {
-                            Toast.makeText(context, "Folder not found or inaccessible", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                enabled = pathInput.isNotBlank() && !isSaving,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                )
-            ) {
-                Text(if (isSaving) "Adding…" else "Add")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (!isSaving) onDismiss() }) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        onDismiss = onDismiss
     )
 }
 
@@ -779,6 +397,10 @@ fun InAppMarkdownNoteDialog(
     onDismiss: () -> Unit,
     onSaved: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val entry = remember(file.absolutePath) {
+        com.amresalehin.emregallery.files.FileExplorerEngine.toFileEntry(file)
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -786,11 +408,16 @@ fun InAppMarkdownNoteDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        VaultNoteEditorScreen(
-            existingFile = file,
-            startInEditMode = false,
+        FileViewerScreen(
+            request = FileViewerRequest(
+                entry = entry,
+                mode = FileViewerMode.TEXT
+            ),
             onBack = onDismiss,
-            onSaved = { onSaved() }
+            onShowMessage = { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+            onFilesChanged = { onSaved() }
         )
     }
 }

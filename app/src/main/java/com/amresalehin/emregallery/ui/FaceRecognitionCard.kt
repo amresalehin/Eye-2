@@ -906,13 +906,24 @@ internal data class IndexingCardAction(
 internal fun IndexingCardActionButtonGrid(
     actions: List<IndexingCardAction>,
     modifier: Modifier = Modifier,
-    columns: Int = 2
+    columns: Int = 2,
+    title: String? = "Actions"
 ) {
     if (actions.isEmpty()) return
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            )
+        }
         actions.chunked(columns.coerceAtLeast(1)).forEach { rowActions ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
