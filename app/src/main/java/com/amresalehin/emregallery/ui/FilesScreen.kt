@@ -1407,8 +1407,8 @@ fun FilesScreen(
                                     }
                                 }
                                 onShowMessage(
-                                    if (added) "Added "${entry.name}" to Knowledge Index"
-                                    else "Removed "${entry.name}" from Knowledge Index"
+                                    if (added) "Added \\"${entry.name}\\" to Knowledge Index"
+                                    else "Removed \\"${entry.name}\\" from Knowledge Index"
                                 )
                             }
                         },
