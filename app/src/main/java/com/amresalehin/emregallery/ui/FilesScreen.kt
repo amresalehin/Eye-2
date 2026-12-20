@@ -1189,6 +1189,57 @@ fun FilesScreen(
                         navigateToPath(target, activeVolumeRoot)
                     }
                 )
+
+                var folderSidecar by remember(currentPath, refreshNonce) {
+                    mutableStateOf<com.amresalehin.emregallery.pkm.FileSidecarMeta?>(null)
+                }
+                LaunchedEffect(currentPath, refreshNonce) {
+                    folderSidecar = withContext(Dispatchers.IO) {
+                        val dir = File(currentPath)
+                        if (dir.exists() && dir.isDirectory) {
+                            com.amresalehin.emregallery.pkm.TagSpacesSidecarCodec.readFileSidecar(dir)
+                        } else null
+                    }
+                }
+                val activeFolderMeta = folderSidecar
+                if (activeFolderMeta != null && (activeFolderMeta.description.isNotBlank() || activeFolderMeta.tags.isNotEmpty())) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                sidecarTarget = FileExplorerEngine.toFileEntry(File(currentPath))
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (activeFolderMeta.tags.isNotEmpty()) {
+                                Text(
+                                    text = activeFolderMeta.tags.joinToString("  ") { "#${it.title}" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (activeFolderMeta.description.isNotBlank()) {
+                                Text(
+                                    text = activeFolderMeta.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Persistent clipboard paste banner (routed through background FileTransferManager with conflict resolution)
@@ -2051,7 +2102,7 @@ fun FilesScreen(
         FileSidecarEditorDialog(
             file = File(entry.path),
             onDismiss = { sidecarTarget = null },
-            onSaved = { triggerRefresh(listOf(entry.path)) }
+            onSavedPaths = { paths -> triggerRefresh(paths) }
         )
     }
 
@@ -3063,13 +3114,11 @@ private fun FileItemOptionsMenu(
                     onClick = { onDismiss(); onAction(SingleFileAction.BOOKMARK) }
                 )
             }
-            if (!entry.isDirectory) {
-                DropdownMenuItem(
-                    text = { Text("Tags & Note") },
-                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                    onClick = { onDismiss(); onAction(SingleFileAction.TAGS_AND_NOTE) }
-                )
-            }
+            DropdownMenuItem(
+                text = { Text(if (entry.isDirectory) "Folder Tags & Note" else "Tags & Note") },
+                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                onClick = { onDismiss(); onAction(SingleFileAction.TAGS_AND_NOTE) }
+            )
             DropdownMenuItem(
                 text = { Text("Properties & Hashes") },
                 leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },

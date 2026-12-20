@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,8 +71,10 @@ import com.amresalehin.emregallery.pkm.KnowledgeVaultManager
 import com.amresalehin.emregallery.pkm.SidecarTag
 import com.amresalehin.emregallery.pkm.TagSpacesSidecarCodec
 import com.amresalehin.emregallery.pkm.UnifiedKnowledgeHit
+import com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer
 import com.amresalehin.emregallery.pkm.VaultGroundedQaEngine
 import com.amresalehin.emregallery.pkm.VaultQaAnswer
+import com.amresalehin.emregallery.pkm.VaultQaTurn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -176,7 +182,8 @@ fun AddIndexedFolderDialog(
 fun FileSidecarEditorDialog(
     file: File,
     onDismiss: () -> Unit,
-    onSaved: () -> Unit = {}
+    onSaved: () -> Unit = {},
+    onSavedPaths: ((List<String>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -186,12 +193,19 @@ fun FileSidecarEditorDialog(
     var tags by remember { mutableStateOf<List<String>>(emptyList()) }
     var newTagInput by remember { mutableStateOf("") }
     var descriptionText by remember { mutableStateOf("") }
+    val isDir = remember(file.absolutePath) { file.isDirectory }
+    var embedInFilename by remember(file.absolutePath) {
+        mutableStateOf(!file.isDirectory && TagSpacesSidecarCodec.extractFilenameTags(file.name).isNotEmpty())
+    }
+    var hadFilenameTags by remember(file.absolutePath) {
+        mutableStateOf(!file.isDirectory && TagSpacesSidecarCodec.extractFilenameTags(file.name).isNotEmpty())
+    }
 
     LaunchedEffect(file.absolutePath) {
         isLoading = true
         val loaded = withContext(Dispatchers.IO) {
             val sidecar = TagSpacesSidecarCodec.readFileSidecar(file)
-            val filenameTags = TagSpacesSidecarCodec.extractFilenameTags(file.name)
+            val filenameTags = if (file.isDirectory) emptyList() else TagSpacesSidecarCodec.extractFilenameTags(file.name)
             val mergedTags = buildList {
                 sidecar?.tags?.forEach { add(it.title) }
                 addAll(filenameTags)
@@ -211,7 +225,7 @@ fun FileSidecarEditorDialog(
         title = {
             Column {
                 Text(
-                    text = "Tags & Note",
+                    text = if (isDir) "Folder Tags & Note" else "Tags & Note",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -312,6 +326,48 @@ fun FileSidecarEditorDialog(
                         }
                     }
 
+                    if (!isDir) {
+                        val previewName = remember(file.name, tags, embedInFilename) {
+                            if (embedInFilename) {
+                                TagSpacesSidecarCodec.generateTaggedFileName(file.name, tags)
+                            } else {
+                                TagSpacesSidecarCodec.stripFilenameTags(file.name)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Embed tags in filename",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = previewName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = embedInFilename,
+                                onCheckedChange = { embedInFilename = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                    checkedTrackColor = MaterialTheme.colorScheme.inverseSurface,
+                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = descriptionText,
                         onValueChange = { descriptionText = it },
@@ -339,15 +395,42 @@ fun FileSidecarEditorDialog(
                     isSaving = true
                     scope.launch {
                         val saved = withContext(Dispatchers.IO) {
+                            var targetFile = file
+                            if (!isDir && (embedInFilename || hadFilenameTags)) {
+                                val desiredName = if (embedInFilename) {
+                                    TagSpacesSidecarCodec.generateTaggedFileName(file.name, finalTags)
+                                } else {
+                                    TagSpacesSidecarCodec.stripFilenameTags(file.name)
+                                }
+                                if (desiredName.isNotBlank() && desiredName != file.name) {
+                                    val candidate = File(file.parentFile, desiredName)
+                                    if (!candidate.exists() && file.renameTo(candidate)) {
+                                        TagSpacesSidecarCodec.syncSidecarOnRename(file, candidate)
+                                        targetFile = candidate
+                                    }
+                                }
+                            }
                             val base = existingMeta ?: FileSidecarMeta()
                             val updated = base.copy(
                                 tags = finalTags.map { SidecarTag(title = it) },
                                 description = descriptionText.trim(),
                                 lastUpdated = System.currentTimeMillis()
                             )
-                            val ok = TagSpacesSidecarCodec.writeFileSidecar(file, updated)
+                            val ok = TagSpacesSidecarCodec.writeFileSidecar(targetFile, updated)
                             if (ok) {
-                                val uri = KnowledgeUri.forFile(file.absolutePath)
+                                val appCtx = context.applicationContext
+                                val ext = TagSpacesSidecarCodec.extractFileExtension(targetFile.name)
+                                val isVaultNote = !targetFile.isDirectory &&
+                                    (ext == "md" || ext == "markdown") &&
+                                    UnifiedKnowledgeIndexer.isPathInsideRoot(
+                                        targetFile.absolutePath,
+                                        KnowledgeVaultManager.resolveVaultRoot(appCtx).absolutePath
+                                    )
+                                val uri = if (isVaultNote) {
+                                    KnowledgeUri.forNote(targetFile.absolutePath)
+                                } else {
+                                    KnowledgeUri.forFile(targetFile.absolutePath)
+                                }
                                 val combined = buildString {
                                     append(descriptionText.trim())
                                     if (finalTags.isNotEmpty()) {
@@ -355,19 +438,25 @@ fun FileSidecarEditorDialog(
                                         append(finalTags.joinToString(" ") { "#$it" })
                                     }
                                 }
-                                KnowledgeLinkStore.getInstance(context.applicationContext)
+                                KnowledgeLinkStore.getInstance(appCtx)
                                     .syncLinksFromText(uri, combined)
                                 KnowledgeLinkEvents.notifyChanged()
+                                if (!targetFile.isDirectory) {
+                                    runCatching { UnifiedKnowledgeIndexer.indexSingleFile(appCtx, targetFile) }
+                                }
                             }
-                            ok
+                            ok to listOf(file.absolutePath, targetFile.absolutePath).distinct()
                         }
+                        val ok = saved.first
+                        val affectedPaths = saved.second
                         isSaving = false
                         Toast.makeText(
                             context,
-                            if (saved) "Saved sidecar metadata" else "Could not write sidecar",
+                            if (ok) "Saved sidecar metadata" else "Could not write sidecar",
                             Toast.LENGTH_SHORT
                         ).show()
-                        if (saved) {
+                        if (ok) {
+                            onSavedPaths?.invoke(affectedPaths)
                             onSaved()
                             onDismiss()
                         }
@@ -433,10 +522,69 @@ fun VaultSearchHitsSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var activeNoteFile by remember { mutableStateOf<File?>(null) }
-    var qaAnswer by remember(query) { mutableStateOf<VaultQaAnswer?>(null) }
-    var isAskingQa by remember(query) { mutableStateOf(false) }
+    // Optional scope token: "tag:<name>" or "folder:<name>", null means All hits
+    var selectedScope by remember(query) { mutableStateOf<String?>(null) }
+    var qaTurns by remember(query, selectedScope) { mutableStateOf<List<VaultQaTurn>>(emptyList()) }
+    var followUpInput by remember(query, selectedScope) { mutableStateOf("") }
+    var isAskingQa by remember(query, selectedScope) { mutableStateOf(false) }
 
     if (hits.isEmpty()) return
+
+    val scopeOptions = remember(hits) {
+        val folders = hits.mapNotNull { hit ->
+            KnowledgeUri.extractLocalPath(hit.uri)?.let { File(it).parentFile?.name }?.takeIf { it.isNotBlank() }
+        }.distinct()
+        val tags = hits.flatMap { it.tags }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        buildList {
+            if (folders.size >= 2) {
+                folders.take(4).forEach { add("folder:$it" to it) }
+            }
+            tags.take(5).forEach { add("tag:$it" to "#$it") }
+        }
+    }
+
+    val scopedHits = remember(hits, selectedScope) {
+        val active = selectedScope ?: return@remember hits
+        when {
+            active.startsWith("tag:") -> {
+                val t = active.removePrefix("tag:")
+                hits.filter { hit -> hit.tags.any { it.equals(t, ignoreCase = true) } }
+            }
+            active.startsWith("folder:") -> {
+                val f = active.removePrefix("folder:")
+                hits.filter { hit ->
+                    KnowledgeUri.extractLocalPath(hit.uri)?.let { File(it).parentFile?.name }
+                        .equals(f, ignoreCase = true)
+                }
+            }
+            else -> hits
+        }.ifEmpty { hits }
+    }
+
+    fun submitVaultQuestion(questionText: String, appendToThread: Boolean) {
+        val cleanQ = questionText.trim()
+        if (cleanQ.isEmpty() || isAskingQa) return
+        val history = if (appendToThread) {
+            qaTurns.map { it.question to it.answer.answerText }
+        } else {
+            emptyList()
+        }
+        isAskingQa = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                VaultGroundedQaEngine.answer(
+                    context = context.applicationContext,
+                    query = cleanQ,
+                    vaultHits = scopedHits,
+                    conversationHistory = history
+                )
+            }
+            val newTurn = VaultQaTurn(question = cleanQ, answer = result)
+            qaTurns = if (appendToThread) qaTurns + newTurn else listOf(newTurn)
+            if (appendToThread) followUpInput = ""
+            isAskingQa = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -460,7 +608,7 @@ fun VaultSearchHitsSection(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${hits.size}",
+                    text = "${scopedHits.size}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -473,18 +621,7 @@ fun VaultSearchHitsSection(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable(enabled = !isAskingQa) {
-                            isAskingQa = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    VaultGroundedQaEngine.answer(
-                                        context = context.applicationContext,
-                                        query = query,
-                                        vaultHits = hits
-                                    )
-                                }
-                                qaAnswer = result
-                                isAskingQa = false
-                            }
+                            submitVaultQuestion(query, appendToThread = false)
                         }
                 ) {
                     Row(
@@ -517,7 +654,52 @@ fun VaultSearchHitsSection(
             }
         }
 
-        qaAnswer?.let { answer ->
+        if (scopeOptions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val allSelected = selectedScope == null
+                Surface(
+                    shape = CircleShape,
+                    color = if (allSelected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { selectedScope = null }
+                ) {
+                    Text(
+                        text = "All",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (allSelected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                scopeOptions.forEach { (token, label) ->
+                    val isSelected = selectedScope == token
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { selectedScope = if (isSelected) null else token }
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (qaTurns.isNotEmpty()) {
+            val latestEngine = qaTurns.last().answer.engineLabel
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -531,7 +713,7 @@ fun VaultSearchHitsSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -549,14 +731,17 @@ fun VaultSearchHitsSection(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = answer.engineLabel,
+                                text = latestEngine,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         IconButton(
-                            onClick = { qaAnswer = null },
+                            onClick = {
+                                qaTurns = emptyList()
+                                followUpInput = ""
+                            },
                             modifier = Modifier.size(24.dp)
                         ) {
                             Icon(
@@ -568,43 +753,89 @@ fun VaultSearchHitsSection(
                         }
                     }
 
-                    Text(
-                        text = answer.answerText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    if (answer.citations.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            answer.citations.forEach { citation ->
-                                val file = citation.localPath?.let { File(it) }?.takeIf { it.exists() }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                    ),
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(enabled = file != null) {
-                                            if (file != null && isInAppEditableTextFile(file)) {
-                                                activeNoteFile = file
+                    qaTurns.forEachIndexed { turnIdx, turn ->
+                        if (turnIdx > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            )
+                            Text(
+                                text = turn.question,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = turn.answer.answerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (turn.answer.citations.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                turn.answer.citations.forEach { citation ->
+                                    val file = citation.localPath?.let { File(it) }?.takeIf { it.exists() }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                        ),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(enabled = file != null) {
+                                                if (file != null && isInAppEditableTextFile(file)) {
+                                                    activeNoteFile = file
+                                                }
                                             }
-                                        }
-                                ) {
-                                    Text(
-                                        text = "[${citation.index}] ${citation.title}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                    )
+                                    ) {
+                                        Text(
+                                            text = "[${citation.index}] ${citation.title}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = followUpInput,
+                            onValueChange = { followUpInput = it },
+                            placeholder = { Text("Ask a follow-up…", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { submitVaultQuestion(followUpInput, appendToThread = true) },
+                            enabled = !isAskingQa && followUpInput.isNotBlank()
+                        ) {
+                            if (isAskingQa) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 1.5.dp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = "Send follow-up",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }
@@ -612,7 +843,7 @@ fun VaultSearchHitsSection(
             }
         }
 
-        val visibleHits = if (isVaultOnlyMode) hits else hits.take(4)
+        val visibleHits = if (isVaultOnlyMode) scopedHits else scopedHits.take(4)
         visibleHits.forEach { hit ->
             val localPath = KnowledgeUri.extractLocalPath(hit.uri)
             Surface(

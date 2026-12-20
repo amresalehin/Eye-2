@@ -7,6 +7,8 @@ import com.amresalehin.emregallery.semantic.MediaKnowledgeDocumentBuilder
 import com.amresalehin.emregallery.semantic.MediaKnowledgeEmbedder
 import com.amresalehin.emregallery.semantic.MediaKnowledgeStore
 import com.amresalehin.emregallery.semantic.SemanticIndexingSettings
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.util.Locale
 
@@ -107,7 +109,10 @@ object UnifiedKnowledgeIndexer {
         context: Context,
         rootDir: File,
         isVaultRoot: Boolean = false,
-        maxFilesPerPass: Int? = null
+        maxFilesPerPass: Int? = null,
+        rescanAll: Boolean = false,
+        beforeEachFile: (suspend () -> Unit)? = null,
+        onFileEvaluated: (suspend (fileName: String, indexedSoFar: Int) -> Unit)? = null
     ): Int {
         if (!rootDir.exists() || !rootDir.isDirectory) return 0
         val appCtx = context.applicationContext
@@ -137,77 +142,146 @@ object UnifiedKnowledgeIndexer {
                     }
                     continue
                 }
-                val decision = evaluateFileForIndexing(
+                currentCoroutineContext().ensureActive()
+                beforeEachFile?.invoke()
+                val didIndex = indexFileInternal(
+                    appCtx = appCtx,
                     file = child,
-                    allowedExtensions = effectiveExtensions,
-                    maxFileSizeBytes = maxFileSizeBytes
+                    isVaultRoot = isVaultRoot,
+                    profile = profile,
+                    knowledgeStore = knowledgeStore,
+                    existingHashes = existingHashes,
+                    effectiveExtensions = effectiveExtensions,
+                    maxFileSizeBytes = maxFileSizeBytes,
+                    maxChunksPerFile = maxChunksPerFile,
+                    rescanAll = rescanAll
                 )
-                if (!decision.shouldIndex) continue
-
-                val ext = TagSpacesSidecarCodec.extractFileExtension(child.name)
-                val canonicalUri = if (isVaultRoot && (ext == "md" || ext == "markdown")) {
-                    KnowledgeUri.forNote(child.absolutePath)
-                } else {
-                    KnowledgeUri.forFile(child.absolutePath)
-                }
-
-                val extractedText = runCatching {
-                    val entry = FileEntry(
-                        path = child.absolutePath,
-                        name = child.name,
-                        isDirectory = false,
-                        sizeBytes = child.length(),
-                        lastModifiedMillis = child.lastModified(),
-                        extension = ext,
-                        mimeType = "text/plain"
-                    )
-                    FileContentSearchEngine.extractSearchableText(entry)
-                }.getOrNull().orEmpty()
-
-                val sidecar = TagSpacesSidecarCodec.readFileSidecar(child)
-                val tags = TagSpacesSidecarCodec.getAllTagsForFile(child)
-                if (extractedText.isBlank() && sidecar?.description.isNullOrBlank() && tags.isEmpty()) {
-                    continue
-                }
-
-                val doc = MediaKnowledgeDocumentBuilder.buildForFile(
-                    canonicalUri = canonicalUri,
-                    fileName = child.name,
-                    folderPath = child.parentFile?.name.orEmpty(),
-                    extractedText = extractedText,
-                    sidecarDescription = sidecar?.description,
-                    tags = tags,
-                    lastModifiedMillis = child.lastModified(),
-                    chunkWordLimit = profile.chunkWordLimit,
-                    chunkWordOverlap = profile.chunkWordOverlap,
-                    maxChunks = maxChunksPerFile
-                )
-
-                if (existingHashes[canonicalUri] == doc.contentHash) continue
-
-                val vectors = ArrayList<FloatArray>(doc.chunks.size)
-                var embedFailed = false
-                for (chunk in doc.chunks) {
-                    val vec = runCatching {
-                        MediaKnowledgeEmbedder.embedText(appCtx, chunk, profile)
-                    }.getOrNull()
-                    if (vec == null) {
-                        embedFailed = true
-                        break
-                    }
-                    vectors.add(vec)
-                }
-                if (!embedFailed && vectors.size == doc.chunks.size) {
-                    knowledgeStore.saveDocumentWithEmbeddings(
-                        doc = doc,
-                        chunkEmbeddings = vectors,
-                        modelId = profile.knowledgeModelId
-                    )
-                    indexed++
-                }
+                if (didIndex) indexed++
+                onFileEvaluated?.invoke(child.name, indexed)
             }
         }
         return indexed
+    }
+
+    /**
+     * Incrementally indexes a single file right after save, clip, or FileObserver edit.
+     * Automatically falls back to on-device scanned-PDF OCR when a PDF has no embedded text,
+     * and merges parent folder `.ts/tsm.json` tags into the indexed document.
+     */
+    suspend fun indexSingleFile(
+        context: Context,
+        file: File,
+        isVaultRoot: Boolean? = null
+    ): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val appCtx = context.applicationContext
+        val tuning = KnowledgeIndexingSettings.load(appCtx)
+        val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
+        val knowledgeStore = MediaKnowledgeStore.getInstance(appCtx)
+        val existingHashes = knowledgeStore.getIndexedHashes(profile.knowledgeModelId)
+        val resolvedIsVault = isVaultRoot ?: isPathInsideRoot(
+            file.absolutePath,
+            KnowledgeVaultManager.resolveVaultRoot(appCtx).absolutePath
+        )
+        return indexFileInternal(
+            appCtx = appCtx,
+            file = file,
+            isVaultRoot = resolvedIsVault,
+            profile = profile,
+            knowledgeStore = knowledgeStore,
+            existingHashes = existingHashes,
+            effectiveExtensions = tuning.effectiveExtensions,
+            maxFileSizeBytes = tuning.maxFileSizeBytes,
+            maxChunksPerFile = tuning.maxChunksPerFile
+        )
+    }
+
+    private suspend fun indexFileInternal(
+        appCtx: Context,
+        file: File,
+        isVaultRoot: Boolean,
+        profile: com.amresalehin.emregallery.semantic.SemanticModelProfile,
+        knowledgeStore: MediaKnowledgeStore,
+        existingHashes: Map<String, String>,
+        effectiveExtensions: Set<String>,
+        maxFileSizeBytes: Long,
+        maxChunksPerFile: Int,
+        rescanAll: Boolean = false
+    ): Boolean {
+        val decision = evaluateFileForIndexing(
+            file = file,
+            allowedExtensions = effectiveExtensions,
+            maxFileSizeBytes = maxFileSizeBytes
+        )
+        if (!decision.shouldIndex) return false
+
+        val ext = TagSpacesSidecarCodec.extractFileExtension(file.name)
+        val canonicalUri = if (isVaultRoot && (ext == "md" || ext == "markdown")) {
+            KnowledgeUri.forNote(file.absolutePath)
+        } else {
+            KnowledgeUri.forFile(file.absolutePath)
+        }
+
+        var extractedText = runCatching {
+            val entry = FileEntry(
+                path = file.absolutePath,
+                name = file.name,
+                isDirectory = false,
+                sizeBytes = file.length(),
+                lastModifiedMillis = file.lastModified(),
+                extension = ext,
+                mimeType = "text/plain"
+            )
+            FileContentSearchEngine.extractSearchableText(entry)
+        }.getOrNull().orEmpty()
+
+        // Scanned-PDF OCR fallback when embedded PDF text streams are empty or near-empty.
+        if (ext == "pdf" && extractedText.trim().length < PdfOcrExtractor.MIN_EMBEDDED_TEXT_CHARS) {
+            val ocrText = PdfOcrExtractor.extractTextFromScannedPdf(appCtx, file)
+            if (ocrText.isNotBlank()) {
+                extractedText = if (extractedText.isBlank()) ocrText else "$extractedText\n\n$ocrText"
+            }
+        }
+
+        val sidecar = TagSpacesSidecarCodec.readFileSidecar(file)
+        val parentFolderTags = file.parentFile
+            ?.let { TagSpacesSidecarCodec.readFileSidecar(it)?.tags?.map { t -> t.title } }
+            .orEmpty()
+        val tags = (TagSpacesSidecarCodec.getAllTagsForFile(file) + parentFolderTags).distinct()
+        if (extractedText.isBlank() && sidecar?.description.isNullOrBlank() && tags.isEmpty()) {
+            return false
+        }
+
+        val doc = MediaKnowledgeDocumentBuilder.buildForFile(
+            canonicalUri = canonicalUri,
+            fileName = file.name,
+            folderPath = file.parentFile?.name.orEmpty(),
+            extractedText = extractedText,
+            sidecarDescription = sidecar?.description,
+            tags = tags,
+            lastModifiedMillis = file.lastModified(),
+            chunkWordLimit = profile.chunkWordLimit,
+            chunkWordOverlap = profile.chunkWordOverlap,
+            maxChunks = maxChunksPerFile
+        )
+
+        if (!rescanAll && existingHashes[canonicalUri] == doc.contentHash) return false
+
+        val vectors = ArrayList<FloatArray>(doc.chunks.size)
+        for (chunk in doc.chunks) {
+            val vec = runCatching {
+                MediaKnowledgeEmbedder.embedText(appCtx, chunk, profile)
+            }.getOrNull() ?: return false
+            vectors.add(vec)
+        }
+        if (vectors.size != doc.chunks.size) return false
+
+        knowledgeStore.saveDocumentWithEmbeddings(
+            doc = doc,
+            chunkEmbeddings = vectors,
+            modelId = profile.knowledgeModelId
+        )
+        return true
     }
 
     /**
@@ -262,17 +336,33 @@ object UnifiedKnowledgeIndexer {
 
     suspend fun indexAllKnowledgeRoots(
         context: Context,
-        maxFilesPerRoot: Int? = null
+        maxFilesPerRoot: Int? = null,
+        rescanAll: Boolean = false,
+        beforeEachFile: (suspend () -> Unit)? = null,
+        onProgress: (suspend (processed: Int, total: Int, currentName: String) -> Unit)? = null
     ): Int {
         val appCtx = context.applicationContext
         val effectiveLimit = maxFilesPerRoot ?: KnowledgeIndexingSettings.load(appCtx).maxFilesPerPass
+        val totalFiles = if (onProgress != null) countAllKnowledgeFiles(appCtx) else 0
+        var scanned = 0
         var totalIndexed = 0
         for ((rootDir, isVault) in KnowledgeVaultManager.getAllKnowledgeRoots(appCtx)) {
             totalIndexed += indexDirectoryIntoKnowledgeStore(
                 context = appCtx,
                 rootDir = rootDir,
                 isVaultRoot = isVault,
-                maxFilesPerPass = effectiveLimit
+                maxFilesPerPass = effectiveLimit,
+                rescanAll = rescanAll,
+                beforeEachFile = beforeEachFile,
+                onFileEvaluated = if (onProgress != null) {
+                    { fileName, _ ->
+                        scanned++
+                        val boundedTotal = maxOf(totalFiles, scanned)
+                        onProgress(scanned.coerceAtMost(boundedTotal), boundedTotal, fileName)
+                    }
+                } else {
+                    null
+                }
             )
         }
         return totalIndexed

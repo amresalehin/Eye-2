@@ -78,7 +78,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
                 lifecycleScope.launch {
                     val clipFile = withContext(Dispatchers.IO) {
-                        com.amresalehin.emregallery.pkm.KnowledgeVaultManager.clipWebContentToVault(
+                        val file = com.amresalehin.emregallery.pkm.KnowledgeVaultManager.clipWebContentToVault(
                             context = applicationContext,
                             url = null,
                             title = subject,
@@ -86,6 +86,14 @@ class ShareReceiverActivity : ComponentActivity() {
                             isHtml = false,
                             tags = listOf("quick-note")
                         )
+                        runCatching {
+                            com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.indexSingleFile(
+                                context = applicationContext,
+                                file = file,
+                                isVaultRoot = true
+                            )
+                        }
+                        file
                     }
                     Toast.makeText(applicationContext, "Saved to Vault: ${clipFile.name}", Toast.LENGTH_SHORT).show()
                     finish()
@@ -387,7 +395,7 @@ private fun ShareReceiverScreen(
                             .clickable {
                                 scope.launch {
                                     val clipFile = withContext(Dispatchers.IO) {
-                                        com.amresalehin.emregallery.pkm.KnowledgeVaultManager.clipWebContentToVault(
+                                        val file = com.amresalehin.emregallery.pkm.KnowledgeVaultManager.clipWebContentToVault(
                                             context = context.applicationContext,
                                             url = url,
                                             title = null,
@@ -395,6 +403,14 @@ private fun ShareReceiverScreen(
                                             isHtml = false,
                                             tags = listOf("web-clip")
                                         )
+                                        runCatching {
+                                            com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.indexSingleFile(
+                                                context = context.applicationContext,
+                                                file = file,
+                                                isVaultRoot = true
+                                            )
+                                        }
+                                        file
                                     }
                                     Toast.makeText(
                                         context,

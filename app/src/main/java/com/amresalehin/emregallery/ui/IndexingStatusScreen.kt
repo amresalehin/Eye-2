@@ -435,7 +435,14 @@ fun IndexingStatusScreen(
             KnowledgeVaultIndexingCard(
                 cardBackground = cardBackground,
                 cardBorder = cardBorder,
-                numberFormat = numberFormat
+                numberFormat = numberFormat,
+                isModelInstalled = uiState.semantic.isModelInstalled,
+                isDownloadingModel = uiState.semantic.isDownloadingModel,
+                downloadBytes = uiState.semantic.downloadBytes,
+                downloadTotalBytes = uiState.semantic.downloadTotalBytes,
+                downloadError = uiState.semantic.error,
+                onDownloadModel = viewModel::downloadSemanticModel,
+                onStopDownload = viewModel::stopSemanticIndexing
             )
 
             Spacer(Modifier.navigationBarsPadding())

@@ -2,9 +2,12 @@ package com.amresalehin.emregallery.pkm
 
 import android.app.ActivityManager
 import android.content.Context
+import com.amresalehin.emregallery.ai.CustomAiClient
+import com.amresalehin.emregallery.data.preferences.AiPreferencesManager
 import com.amresalehin.emregallery.ocr.vlm.AiOcrEnricher
 import com.amresalehin.emregallery.ocr.vlm.DeepReadModelManager
 import com.amresalehin.emregallery.ocr.vlm.LlamaCppBridge
+import com.amresalehin.emregallery.ocr.vlm.LocalVlmVisionAnalyzer
 import java.io.File
 
 data class VaultQaCitation(
@@ -21,21 +24,30 @@ data class VaultQaAnswer(
     val isExtractiveFallback: Boolean
 )
 
+data class VaultQaTurn(
+    val question: String,
+    val answer: VaultQaAnswer
+)
+
 /**
  * Grounded Q&A engine over matched Vault notes and indexed local documents.
- * Uses [ContextCompactor] to fit ranked chunks within the user's configured or RAM-scaled
- * token window, runs on-device generation via [LlamaCppBridge] when a local GGUF model is
- * installed, and falls back cleanly to a cited extractive summary when no local LLM is available.
+ *
+ * Uses [ContextCompactor] to fit ranked chunks and recent conversation turns within the
+ * user's configured or RAM-scaled token window, runs on-device generation via [LlamaCppBridge]
+ * when a local GGUF model is installed, falls back to the user's configured remote/Ollama
+ * endpoint via [CustomAiClient.completeText], and finally falls back cleanly to a cited
+ * extractive summary when no LLM is available.
  */
 object VaultGroundedQaEngine {
 
     private const val MAX_FILE_READ_CHARS = 1600
     private const val DEFAULT_THREADS = 4
 
-    fun answer(
+    suspend fun answer(
         context: Context,
         query: String,
-        vaultHits: List<UnifiedKnowledgeHit>
+        vaultHits: List<UnifiedKnowledgeHit>,
+        conversationHistory: List<Pair<String, String>> = emptyList()
     ): VaultQaAnswer {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty() || vaultHits.isEmpty()) {
@@ -77,7 +89,8 @@ object VaultGroundedQaEngine {
             userQuery = cleanQuery,
             rankedChunks = rankedChunks,
             contextWindowTokens = resolvedContextWindow,
-            requestedMaxPredictTokens = tuning.qaMaxResponseTokens
+            requestedMaxPredictTokens = tuning.qaMaxResponseTokens,
+            conversationHistory = conversationHistory
         )
 
         val citations = compacted.includedCitations.mapIndexed { idx, chunk ->
@@ -89,15 +102,16 @@ object VaultGroundedQaEngine {
             )
         }
 
+        val sysPrompt = tuning.qaSystemPrompt.trim()
         val fullPrompt = buildString {
-            val sys = tuning.qaSystemPrompt.trim()
-            if (sys.isNotEmpty()) {
-                appendLine(sys)
+            if (sysPrompt.isNotEmpty()) {
+                appendLine(sysPrompt)
                 appendLine()
             }
             append(compacted.formattedPrompt)
         }
 
+        // 1. Prefer local on-device GGUF model if installed.
         val installedModel = runCatching { AiOcrEnricher.installedModels(appCtx).firstOrNull() }.getOrNull()
         if (installedModel != null && LlamaCppBridge.isAvailable()) {
             val gguf = DeepReadModelManager.ggufFile(appCtx, installedModel)
@@ -122,6 +136,30 @@ object VaultGroundedQaEngine {
             }
         }
 
+        // 2. Fallback to configured cloud / Ollama endpoint from AI Settings.
+        val remoteConfig = runCatching { AiPreferencesManager(appCtx).currentConfig() }.getOrNull()
+        if (remoteConfig != null &&
+            remoteConfig.enabled &&
+            remoteConfig.isConfigured &&
+            !LocalVlmVisionAnalyzer.isOnDeviceEndpoint(remoteConfig.baseUrl)
+        ) {
+            val remoteText = CustomAiClient().completeText(
+                config = remoteConfig,
+                prompt = compacted.formattedPrompt,
+                systemPrompt = sysPrompt.ifBlank { null }
+            ).getOrNull()?.trim()
+            if (!remoteText.isNullOrBlank()) {
+                val label = remoteConfig.modelId.trim().ifBlank { "Cloud AI" }
+                return VaultQaAnswer(
+                    answerText = remoteText,
+                    citations = citations,
+                    engineLabel = label,
+                    isExtractiveFallback = false
+                )
+            }
+        }
+
+        // 3. Final offline fallback: cited extractive summary.
         val extractive = buildExtractiveSummary(compacted.includedCitations)
         return VaultQaAnswer(
             answerText = extractive,

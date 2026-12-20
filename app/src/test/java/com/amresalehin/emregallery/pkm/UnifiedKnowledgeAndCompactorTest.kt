@@ -85,4 +85,25 @@ class UnifiedKnowledgeAndCompactorTest {
         assertTrue(prompt.includedCitations.isNotEmpty())
         assertTrue(prompt.estimatedTokens < 1024)
     }
+
+    @Test
+    fun contextCompactor_includesBoundedConversationHistory() {
+        val prompt = ContextCompactor.buildGroundedPrompt(
+            userQuery = "What about side effects?",
+            rankedChunks = listOf(
+                GroundedContextChunk("note:///1.md", "Pharmacology", "ACE inhibitors can cause dry cough and hyperkalemia.", 0.92f)
+            ),
+            contextWindowTokens = 1024,
+            requestedMaxPredictTokens = 256,
+            conversationHistory = listOf(
+                "What is first-line for hypertension?" to "ACE inhibitors are first-line [1].",
+                "Any contraindications?" to "Avoid in pregnancy and bilateral renal artery stenosis [1]."
+            )
+        )
+        assertTrue(prompt.formattedPrompt.contains("[CONTEXT_START]"))
+        assertTrue(prompt.formattedPrompt.contains("[CONVERSATION_HISTORY]"))
+        assertTrue(prompt.formattedPrompt.contains("User: Any contraindications?"))
+        assertTrue(prompt.formattedPrompt.contains("What about side effects?"))
+        assertTrue(prompt.estimatedTokens < 1024)
+    }
 }

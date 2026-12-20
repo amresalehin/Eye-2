@@ -19,6 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import com.amresalehin.emregallery.IndexingForegroundService
+import com.amresalehin.emregallery.semantic.SemanticModelManager
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -37,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +80,8 @@ private data class VaultIndexingSnapshot(
     val indexedDocs: Int = 0,
     val vaultPathDisplay: String = "EmreVault",
     val vaultFullPath: String = "",
-    val extraFolders: List<File> = emptyList()
+    val extraFolders: List<File> = emptyList(),
+    val localModelInstalled: Boolean = false
 )
 
 @Composable
@@ -83,14 +89,36 @@ fun KnowledgeVaultIndexingCard(
     cardBackground: Color,
     cardBorder: BorderStroke,
     numberFormat: NumberFormat,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isModelInstalled: Boolean? = null,
+    isDownloadingModel: Boolean = false,
+    downloadBytes: Long = 0L,
+    downloadTotalBytes: Long = 0L,
+    downloadError: String? = null,
+    onDownloadModel: (() -> Unit)? = null,
+    onStopDownload: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var expanded by rememberSaveable { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var isIndexing by remember { mutableStateOf(false) }
+    val allTaskStates by IndexingForegroundService.taskStates.collectAsState()
+    val knowledgeTask = allTaskStates[IndexingForegroundService.TASK_KNOWLEDGE]
+    val isIndexing = knowledgeTask?.running == true && knowledgeTask.paused != true
+    val isPaused = knowledgeTask?.running == true && knowledgeTask.paused == true
+    val isTaskActive = knowledgeTask?.running == true
     var isCleaning by remember { mutableStateOf(false) }
+    var lastError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(knowledgeTask?.running, knowledgeTask?.processed) {
+        if (knowledgeTask?.running == false) {
+            refreshTick++
+        }
+        val err = knowledgeTask?.error
+        if (!err.isNullOrBlank() && err != "Cancelled") {
+            lastError = err
+        }
+    }
     var showFolderPicker by remember { mutableStateOf(false) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf(VaultIndexingSnapshot()) }
@@ -99,7 +127,7 @@ fun KnowledgeVaultIndexingCard(
         KnowledgeLinkEvents.version.collect { refreshTick++ }
     }
 
-    LaunchedEffect(refreshTick) {
+    LaunchedEffect(refreshTick, isModelInstalled) {
         snapshot = withContext(Dispatchers.IO) {
             runCatching {
                 val appCtx = context.applicationContext
@@ -108,6 +136,7 @@ fun KnowledgeVaultIndexingCard(
                     .filter { it.absolutePath != root.absolutePath }
                 val totalFiles = UnifiedKnowledgeIndexer.countAllKnowledgeFiles(appCtx)
                 val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
+                val modelReady = SemanticModelManager.isInstalled(appCtx, profile)
                 val indexedKeys = MediaKnowledgeStore.getInstance(appCtx)
                     .getIndexedHashes(profile.knowledgeModelId)
                     .keys
@@ -120,43 +149,79 @@ fun KnowledgeVaultIndexingCard(
                     indexedDocs = indexedVault,
                     vaultPathDisplay = root.name.ifBlank { "EmreVault" },
                     vaultFullPath = root.absolutePath,
-                    extraFolders = extras
+                    extraFolders = extras,
+                    localModelInstalled = modelReady
                 )
             }.getOrDefault(VaultIndexingSnapshot())
         }
     }
 
-    val rawProgress = if (snapshot.totalFiles > 0) {
-        (snapshot.indexedDocs.toFloat() / snapshot.totalFiles.toFloat()).coerceIn(0f, 1f)
+    val effectiveModelInstalled = isModelInstalled ?: snapshot.localModelInstalled
+    val downloadProgress = if (isDownloadingModel && downloadTotalBytes > 0L) {
+        (downloadBytes.toFloat() / downloadTotalBytes.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
+    val liveTotal = if (isTaskActive && (knowledgeTask?.total ?: 0) > 0) {
+        knowledgeTask!!.total
+    } else {
+        snapshot.totalFiles
+    }
+    val liveProcessed = if (isTaskActive) {
+        knowledgeTask?.processed ?: 0
+    } else {
+        snapshot.indexedDocs
+    }
+    val rawProgress = if (liveTotal > 0) {
+        (liveProcessed.toFloat() / liveTotal.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val effectiveProgress = if (isDownloadingModel) downloadProgress else rawProgress
+    val downloadPercent = (downloadProgress * 100f).roundToInt()
     val indexPercent = when {
-        snapshot.totalFiles <= 0 -> 0
-        snapshot.indexedDocs >= snapshot.totalFiles -> 100
+        liveTotal <= 0 -> 0
+        liveProcessed >= liveTotal -> 100
         else -> (rawProgress * 100f).toInt().coerceIn(0, 99)
     }
-    val animatedProgress by animateFloatAsState(targetValue = rawProgress, label = "knowledge_index_progress")
-    val isCompleted = !isIndexing && snapshot.totalFiles > 0 && snapshot.indexedDocs >= snapshot.totalFiles
+    val animatedProgress by animateFloatAsState(targetValue = effectiveProgress, label = "knowledge_index_progress")
+    val isActive = isIndexing || isDownloadingModel
+    val isCompleted = effectiveModelInstalled && !isTaskActive && !isDownloadingModel && snapshot.totalFiles > 0 && snapshot.indexedDocs >= snapshot.totalFiles
     val totalFolderCount = 1 + snapshot.extraFolders.size
 
-    fun triggerIndexing() {
-        if (isIndexing) return
-        isIndexing = true
-        scope.launch {
-            val newlyIndexed = withContext(Dispatchers.IO) {
-                runCatching {
-                    UnifiedKnowledgeIndexer.indexAllKnowledgeRoots(context.applicationContext)
-                }.getOrDefault(0)
-            }
-            isIndexing = false
-            refreshTick++
-            Toast.makeText(
-                context,
-                if (newlyIndexed > 0) "Indexed $newlyIndexed knowledge items" else "Knowledge index is up to date",
-                Toast.LENGTH_SHORT
-            ).show()
+    fun requestModelDownload() {
+        lastError = null
+        if (onDownloadModel != null) {
+            onDownloadModel.invoke()
+        } else {
+            IndexingForegroundService.downloadSemanticModel(context.applicationContext, force = false)
         }
+    }
+
+    fun requestStopDownload() {
+        if (onStopDownload != null) {
+            onStopDownload.invoke()
+        } else {
+            IndexingForegroundService.cancel(context.applicationContext, IndexingForegroundService.TASK_SEMANTIC_MODEL)
+        }
+    }
+
+    fun triggerIndexing(rescanAll: Boolean = false) {
+        if (isDownloadingModel) return
+        if (!effectiveModelInstalled) {
+            requestModelDownload()
+            return
+        }
+        if (isTaskActive) {
+            if (isPaused) {
+                IndexingForegroundService.resume(context.applicationContext, IndexingForegroundService.TASK_KNOWLEDGE)
+            } else {
+                IndexingForegroundService.pause(context.applicationContext, IndexingForegroundService.TASK_KNOWLEDGE)
+            }
+            return
+        }
+        lastError = null
+        IndexingForegroundService.startKnowledge(context.applicationContext, rescanAll = rescanAll)
     }
 
     fun triggerCleanSidecars() {
@@ -226,22 +291,55 @@ fun KnowledgeVaultIndexingCard(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Dynamic Corner Box matching sibling cards
+                if (isDownloadingModel || isTaskActive) {
+                    IconButton(
+                        onClick = {
+                            if (isDownloadingModel) {
+                                requestStopDownload()
+                            } else {
+                                IndexingForegroundService.cancel(
+                                    context.applicationContext,
+                                    IndexingForegroundService.TASK_KNOWLEDGE
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("knowledge_stop_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Cancel",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+
+                // Dynamic Corner Box matching sibling cards (SemanticIndexingCard / OcrIndexingCard)
                 Surface(
-                    onClick = { triggerIndexing() },
-                    enabled = !isIndexing,
+                    onClick = {
+                        when {
+                            isDownloadingModel -> requestStopDownload()
+                            !effectiveModelInstalled -> requestModelDownload()
+                            isCompleted -> triggerIndexing(rescanAll = true)
+                            else -> triggerIndexing(rescanAll = false)
+                        }
+                    },
+                    enabled = true,
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isIndexing) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    color = when {
+                        isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        isPaused -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
                     },
                     border = BorderStroke(
                         1.dp,
-                        if (isIndexing) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        when {
+                            isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            isPaused -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         }
                     ),
                     modifier = Modifier
@@ -255,6 +353,37 @@ fun KnowledgeVaultIndexingCard(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         when {
+                            isDownloadingModel -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "$downloadPercent% · Saving",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                            }
+                            !effectiveModelInstalled -> {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Download embedding model",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Download",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                )
+                            }
                             isIndexing -> {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(13.dp),
@@ -263,10 +392,26 @@ fun KnowledgeVaultIndexingCard(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Indexing",
+                                    text = if (liveTotal > 0) "$indexPercent% · Pause" else "Indexing",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                            }
+                            isPaused -> {
+                                Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = "Resume",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Resume ($indexPercent%)",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
                                     )
                                 )
                             }
@@ -326,7 +471,7 @@ fun KnowledgeVaultIndexingCard(
             }
 
             // Minimalist Divider with integrated 2dp Progress Indicator matching sibling cards
-            if (expanded || rawProgress > 0f || isIndexing) {
+            if (expanded || effectiveProgress > 0f || isActive) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -339,7 +484,7 @@ fun KnowledgeVaultIndexingCard(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    if (isIndexing) {
+                    if ((isIndexing && liveTotal <= 0) || (isDownloadingModel && downloadTotalBytes <= 0L)) {
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -347,7 +492,7 @@ fun KnowledgeVaultIndexingCard(
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = Color.Transparent
                         )
-                    } else if (rawProgress > 0f) {
+                    } else if (effectiveProgress > 0f) {
                         LinearProgressIndicator(
                             progress = { animatedProgress },
                             modifier = Modifier
@@ -382,6 +527,15 @@ fun KnowledgeVaultIndexingCard(
                             text = "$totalFolderCount ${if (totalFolderCount == 1) "folder" else "folders"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    val activeError = lastError ?: downloadError?.takeIf { !effectiveModelInstalled }
+                    if (!activeError.isNullOrBlank()) {
+                        Text(
+                            text = activeError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
 

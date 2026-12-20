@@ -71,11 +71,14 @@ object ContextCompactor {
      * query in `[CONTEXT_START] ... [CONTEXT_END]` format so the system prompt prefix
      * remains static for KV-cache reuse.
      */
+    const val HISTORY_BUDGET_RATIO = 0.20f
+
     fun buildGroundedPrompt(
         userQuery: String,
         rankedChunks: List<GroundedContextChunk>,
         contextWindowTokens: Int = 2048,
-        requestedMaxPredictTokens: Int = 512
+        requestedMaxPredictTokens: Int = 512,
+        conversationHistory: List<Pair<String, String>> = emptyList()
     ): CompactedRagPrompt {
         val safeWindow = max(256, contextWindowTokens)
         val responseReserve = min(
@@ -107,18 +110,45 @@ object ContextCompactor {
             }
         }
 
-        val formatted = if (selected.isEmpty()) {
+        val historyBudget = max(32, floor(promptBudget * HISTORY_BUDGET_RATIO).toInt())
+        val recentHistory = ArrayList<Pair<String, String>>()
+        if (conversationHistory.isNotEmpty()) {
+            var historyTokens = 0
+            for ((q, a) in conversationHistory.takeLast(3).asReversed()) {
+                val cleanQ = q.trim().take(240)
+                val cleanA = a.trim().take(420)
+                if (cleanQ.isEmpty() || cleanA.isEmpty()) continue
+                val turnTokens = estimateTokens("User: $cleanQ\nAssistant: $cleanA")
+                if (historyTokens + turnTokens > historyBudget && recentHistory.isNotEmpty()) break
+                recentHistory.add(cleanQ to cleanA)
+                historyTokens += turnTokens
+            }
+            recentHistory.reverse()
+        }
+
+        val formatted = if (selected.isEmpty() && recentHistory.isEmpty()) {
             userQuery.trim()
         } else {
             buildString {
-                appendLine("[CONTEXT_START]")
-                selected.forEachIndexed { idx, chunk ->
-                    append("Context ${idx + 1} (${chunk.title}): ")
-                    appendLine(chunk.text)
-                    if (idx < selected.lastIndex) appendLine()
+                if (selected.isNotEmpty()) {
+                    appendLine("[CONTEXT_START]")
+                    selected.forEachIndexed { idx, chunk ->
+                        append("Context ${idx + 1} (${chunk.title}): ")
+                        appendLine(chunk.text)
+                        if (idx < selected.lastIndex) appendLine()
+                    }
+                    appendLine("[CONTEXT_END]")
+                    appendLine()
                 }
-                appendLine("[CONTEXT_END]")
-                appendLine()
+                if (recentHistory.isNotEmpty()) {
+                    appendLine("[CONVERSATION_HISTORY]")
+                    recentHistory.forEach { (q, a) ->
+                        appendLine("User: $q")
+                        appendLine("Assistant: $a")
+                    }
+                    appendLine("[/CONVERSATION_HISTORY]")
+                    appendLine()
+                }
                 append(userQuery.trim())
             }
         }

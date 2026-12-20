@@ -178,7 +178,7 @@ fun VaultNoteEditorScreen(
                 runCatching {
                     val appCtx = context.applicationContext
                     val existing = currentFile
-                    if (existing == null) {
+                    val writtenFile = if (existing == null) {
                         if (targetDir != null && targetDir.exists() && targetDir.isDirectory) {
                             KnowledgeVaultManager.saveMarkdownNote(
                                 context = appCtx,
@@ -221,6 +221,14 @@ fun VaultNoteEditorScreen(
                         KnowledgeLinkEvents.notifyChanged()
                         existing
                     }
+                    runCatching {
+                        com.amresalehin.emregallery.pkm.UnifiedKnowledgeIndexer.indexSingleFile(
+                            context = appCtx,
+                            file = writtenFile,
+                            isVaultRoot = true
+                        )
+                    }
+                    writtenFile
                 }.getOrNull()
             }
             isSaving = false
