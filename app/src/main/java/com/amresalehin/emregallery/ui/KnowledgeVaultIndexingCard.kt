@@ -84,6 +84,7 @@ private data class VaultIndexingSnapshot(
     val fullStorageEnabled: Boolean = true,
     val fullStoragePath: String = "",
     val extraFolders: List<File> = emptyList(),
+    val availableFolders: List<File> = emptyList(),
     val localModelInstalled: Boolean = false
 )
 
@@ -137,12 +138,29 @@ fun KnowledgeVaultIndexingCard(
                 val root = KnowledgeVaultManager.resolveVaultRoot(appCtx)
                 val fullStorageEnabled = KnowledgeVaultManager.isFullStorageIndexingEnabled(appCtx)
                 val fullStorageRoot = KnowledgeVaultManager.resolveFullExternalStorageRoot()
-                val extras = KnowledgeVaultManager.getIndexedFolders(appCtx)
+                val allIndexedExtras = KnowledgeVaultManager.getIndexedFolders(appCtx)
+                val extras = allIndexedExtras
                     .filter { folder ->
                         folder.absolutePath != root.absolutePath &&
                             (!fullStorageEnabled || fullStorageRoot == null ||
                                 !UnifiedKnowledgeIndexer.isPathInsideRoot(folder.absolutePath, fullStorageRoot.absolutePath))
                     }
+                val discoveredFolders = buildList {
+                    if (root.exists() && root.isDirectory) add(root)
+                    fullStorageRoot
+                        ?.listFiles()
+                        ?.filter { child ->
+                            child.isDirectory &&
+                                child.canRead() &&
+                                !child.name.startsWith(".") &&
+                                !UnifiedKnowledgeIndexer.isIgnoredDirectoryName(child.name)
+                        }
+                        ?.sortedBy { it.name.lowercase() }
+                        ?.forEach { add(it) }
+                    allIndexedExtras
+                        .filter { it.exists() && it.isDirectory }
+                        .forEach { add(it) }
+                }.distinctBy { it.absolutePath }
                 val totalFiles = UnifiedKnowledgeIndexer.countAllKnowledgeFiles(appCtx)
                 val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
                 val modelReady = SemanticModelManager.isInstalled(appCtx, profile)
@@ -161,6 +179,7 @@ fun KnowledgeVaultIndexingCard(
                     fullStorageEnabled = fullStorageEnabled,
                     fullStoragePath = fullStorageRoot?.absolutePath.orEmpty(),
                     extraFolders = extras,
+                    availableFolders = discoveredFolders,
                     localModelInstalled = modelReady
                 )
             }.getOrDefault(VaultIndexingSnapshot())
@@ -531,18 +550,7 @@ fun KnowledgeVaultIndexingCard(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val quickStorageFolders = remember(snapshot.fullStoragePath, snapshot.extraFolders) {
-                        buildList {
-                            val extRoot = snapshot.fullStoragePath.takeIf { it.isNotBlank() }?.let { File(it) }
-                            if (extRoot != null && extRoot.exists() && extRoot.isDirectory) {
-                                listOf("Documents", "Download", "Books", "Notes").forEach { name ->
-                                    val dir = File(extRoot, name)
-                                    if (dir.exists() && dir.isDirectory) add(dir)
-                                }
-                            }
-                            addAll(snapshot.extraFolders)
-                        }.distinctBy { it.absolutePath }
-                    }
+                    val quickStorageFolders = snapshot.availableFolders
                     val indexedFolderPaths = remember(snapshot.extraFolders, refreshTick) {
                         KnowledgeVaultManager.getIndexedFolders(context.applicationContext)
                             .mapTo(HashSet()) { it.absolutePath }
@@ -685,27 +693,6 @@ fun KnowledgeVaultIndexingCard(
                                 }
                             }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${numberFormat.format(snapshot.indexedDocs)} / ${numberFormat.format(snapshot.totalFiles)} files indexed",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Vault · ${snapshot.vaultPathDisplay}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
 
                     val activeError = lastError ?: downloadError?.takeIf { !effectiveModelInstalled }

@@ -13,7 +13,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.AutoAwesomeOff
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.*
@@ -107,7 +107,9 @@ fun SearchBarCapsule(
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
     isDark: Boolean = false,
-    placeholder: String = "Search naturally, e.g. beach last summer…"
+    placeholder: String = "Search naturally, e.g. beach last summer…",
+    activeFilterLabel: String? = null,
+    onClearActiveFilter: () -> Unit = {}
 ) {
     val barColor = searchBarSurfaceColor(isDark)
     val textColor = searchPrimaryTextColor(isDark)
@@ -152,6 +154,30 @@ fun SearchBarCapsule(
                     .size(20.dp)
             )
 
+            if (!activeFilterLabel.isNullOrBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .clip(CircleShape)
+                        .clickable { onClearActiveFilter() }
+                        .testTag("search_bar_active_filter_chip")
+                ) {
+                    Text(
+                        text = activeFilterLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 148.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
             // Search Input with visible caret
             Box(
                 modifier = Modifier
@@ -161,7 +187,7 @@ fun SearchBarCapsule(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = placeholder,
+                        text = if (!activeFilterLabel.isNullOrBlank()) "Refine search…" else placeholder,
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                         color = secondaryText,
                         maxLines = 1,
@@ -195,10 +221,16 @@ fun SearchBarCapsule(
                 )
             }
 
-            // Clear Query Action 'X'
-            if (query.isNotEmpty()) {
+            // Clear Query or Active Filter Action 'X'
+            if (query.isNotEmpty() || !activeFilterLabel.isNullOrBlank()) {
                 IconButton(
-                    onClick = onClearQuery,
+                    onClick = {
+                        if (query.isNotEmpty()) {
+                            onClearQuery()
+                        } else {
+                            onClearActiveFilter()
+                        }
+                    },
                     modifier = Modifier
                         .size(40.dp)
                         .testTag("search_clear_button")
@@ -495,7 +527,7 @@ fun SearchFilterChipsRow(
             dividerCol = dividerCol
         )
 
-        // 10b. AI ANALYZED Pill
+        // 10b. AI ANALYZED Pill (Icon only)
         val isAiSelected = filterState.aiFilter == AiFilter.AI_ANALYZED
         SearchFilterPill(
             label = "AI Analyzed",
@@ -509,8 +541,31 @@ fun SearchFilterChipsRow(
             },
             icon = Icons.Outlined.AutoAwesome,
             contentDescription = "AI Analyzed",
-            showLabel = true,
+            showLabel = false,
             testTag = "filter_pill_ai_analyzed",
+            textColor = textColor,
+            secondaryText = secondaryText,
+            cardSurface = cardSurface,
+            selectedSurface = selectedSurface,
+            dividerCol = dividerCol
+        )
+
+        // 10c. NOT AI ANALYZED Pill (Icon only)
+        val isNotAiSelected = filterState.aiFilter == AiFilter.NOT_ANALYZED
+        SearchFilterPill(
+            label = "Not Analyzed",
+            isSelected = isNotAiSelected,
+            onToggle = {
+                onFilterChange(
+                    filterState.copy(
+                        aiFilter = if (isNotAiSelected) AiFilter.ALL else AiFilter.NOT_ANALYZED
+                    )
+                )
+            },
+            icon = Icons.Outlined.AutoAwesomeOff,
+            contentDescription = "Not AI Analyzed",
+            showLabel = false,
+            testTag = "filter_pill_ai_not_analyzed",
             textColor = textColor,
             secondaryText = secondaryText,
             cardSurface = cardSurface,

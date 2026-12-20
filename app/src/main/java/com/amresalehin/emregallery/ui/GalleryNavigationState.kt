@@ -469,6 +469,19 @@ class GalleryNavigationController {
         navigateTo(Destination.SEARCH, rememberPrevious = true, newSelectedMedia = null)
     }
 
+    fun openSearchWithFilter(filter: SearchFilterState, query: String = "") {
+        val clean = query.trim()
+        _state.update {
+            it.copy(
+                returnToViewerOnSearchFilterBack = true,
+                searchQuery = clean,
+                searchStage = if (clean.isNotEmpty()) SearchStage.RESULTS else SearchStage.DISCOVERY,
+                pendingSearchFilter = if (filter.isDefault) null else filter
+            )
+        }
+        navigateTo(Destination.SEARCH, rememberPrevious = true, newSelectedMedia = null)
+    }
+
     fun openAiSettingsFromViewer() {
         _state.update { it.copy(showDetails = false) }
         navigateTo(Destination.AI_SETTINGS, rememberPrevious = true, newSelectedMedia = null)
