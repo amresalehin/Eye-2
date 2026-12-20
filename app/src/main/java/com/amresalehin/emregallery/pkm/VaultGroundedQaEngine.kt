@@ -90,7 +90,7 @@ object VaultGroundedQaEngine {
      * Inspects configured remote (OpenAI/Gemini/Anthropic/Ollama) and installed on-device GGUF
      * models to report what is ready for live chat.
      */
-    fun resolveActiveEngineSummary(
+    suspend fun resolveActiveEngineSummary(
         context: Context,
         mode: AskLlmEngineMode = AskLlmEngineMode.AUTO
     ): AskLlmEngineSummary {
