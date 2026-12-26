@@ -288,9 +288,23 @@ object FileExplorerEngine {
         sortOrder: FileSortOrder,
         computeFolderSizes: Boolean = false
     ): List<FileEntry> {
+        return listDirectoryRaw(directoryPath, showHidden, sortOrder, computeFolderSizes) ?: emptyList()
+    }
+
+    /**
+     * Reads direct children of [directoryPath] from the filesystem, returning `null` when the
+     * directory does not exist or `File.listFiles()` returns `null` (e.g., permission denied or
+     * Android 11+ FUSE restriction) so callers never snapshot an unreadable folder as empty.
+     */
+    internal fun listDirectoryRaw(
+        directoryPath: String,
+        showHidden: Boolean,
+        sortOrder: FileSortOrder,
+        computeFolderSizes: Boolean = false
+    ): List<FileEntry>? {
         val dir = File(directoryPath)
-        if (!dir.exists() || !dir.isDirectory) return emptyList()
-        val children = dir.listFiles() ?: return emptyList()
+        if (!dir.exists() || !dir.isDirectory) return null
+        val children = dir.listFiles() ?: return null
         val entries = children.asSequence()
             .filter { showHidden || !it.name.startsWith(".") }
             .map { toFileEntry(it, computeChildCount = false, computeFolderSize = computeFolderSizes) }
@@ -722,6 +736,13 @@ object FileExplorerEngine {
         directoryMemoryCache.clear()
     }
 
+    fun invalidateDirectoryCaches(context: Context? = null) {
+        directoryMemoryCache.clear()
+        if (context != null) {
+            runCatching { FileExplorerDatabase.getInstance(context).invalidateAllDirectorySnapshots() }
+        }
+    }
+
     /**
      * Called once during app startup on Dispatchers.IO so the persistent SQLite index and
      * top Quick Tile snapshots are already warm before the user even opens the Files tab.
@@ -816,7 +837,9 @@ object FileExplorerEngine {
                     val livePaths = queryAllMediaStorePaths(context, rootPath)
                     val deletedPaths = if (livePaths != null) {
                         val existing = db.loadIndexedFilePaths(rootPath)
-                        existing.filterTo(ArrayList()) { it !in livePaths }
+                        // Only mark as deleted if the file truly no longer exists on disk;
+                        // non-MediaStore files (e.g. under Android/ or .nomedia folders) must be preserved.
+                        existing.filterTo(ArrayList()) { it !in livePaths && !File(it).exists() }
                     } else {
                         emptyList()
                     }
@@ -1016,41 +1039,76 @@ object FileExplorerEngine {
         sortOrder: FileSortOrder
     ): List<FileEntry> {
         val cleanDir = directoryPath.trimEnd('/').ifEmpty { "/" }
+        val isRestricted = SafStorageBridge.isRestrictedAndroidStoragePath(cleanDir)
+        if (isRestricted) {
+            val mountedSaf = SafStorageBridge.resolveMountedSafPathForLocalPath(context, cleanDir)
+            if (mountedSaf != null) {
+                return SafStorageBridge.listSafDirectory(context, mountedSaf, showHidden, sortOrder)
+            }
+        }
+
         val cacheKey = DirectoryCacheKey(cleanDir, showHidden, sortOrder)
-        directoryMemoryCache[cacheKey]?.let { return it }
+        if (!isRestricted) {
+            directoryMemoryCache[cacheKey]?.let { return it }
+        }
 
         val db = FileExplorerDatabase.getInstance(context)
-        val hasSnapshot = db.loadDirectorySnapshot(cleanDir) != null
+        val hasSnapshot = !isRestricted && db.loadDirectorySnapshot(cleanDir) != null
         if (hasSnapshot) {
             val rows = db.queryDirectory(cleanDir, showHidden, sortOrder)
             directoryMemoryCache[cacheKey] = rows
             return rows
         }
-        if (db.hasSyncedRoot(rootPath)) {
-            val indexedRows = db.queryDirectory(cleanDir, showHidden, sortOrder)
-            if (indexedRows.isNotEmpty()) {
-                directoryMemoryCache[cacheKey] = indexedRows
-                return indexedRows
-            }
-        }
-        // First visit to a folder with no snapshot yet: read live and return immediately,
-        // persisting the SQLite snapshot asynchronously so large folders never wait on DB writes.
+
+        // First visit (or after root index reset): read live from the real filesystem rather than
+        // MediaStore-only SQLite rows, which omit Android/, .nomedia folders, empty folders, and
+        // non-media directories.
         val dirFile = File(cleanDir)
         val dirMtime = runCatching { dirFile.lastModified() }.getOrDefault(0L)
-        val allChildren = listDirectory(cleanDir, showHidden = true, sortOrder = sortOrder)
+        val rawChildren = listDirectoryRaw(cleanDir, showHidden = true, sortOrder = sortOrder)
+        if (rawChildren == null) {
+            // Permission denied / FUSE-restricted folder: do not cache or snapshot as empty.
+            return buildOwnAppFallbackEntries(context, cleanDir, sortOrder)
+        }
+        val allChildren = if (rawChildren.isEmpty() && isRestricted) {
+            buildOwnAppFallbackEntries(context, cleanDir, sortOrder)
+        } else {
+            rawChildren
+        }
         val filtered = if (showHidden) allChildren else allChildren.filter { !it.isHidden }
-        directoryMemoryCache[cacheKey] = filtered
-        backgroundSnapshotScope.launch {
-            runCatching {
-                db.replaceDirectoryChildren(
-                    rootPath = rootPath,
-                    directoryPath = cleanDir,
-                    children = allChildren,
-                    dirLastModifiedMillis = dirMtime
-                )
+        if (!isRestricted) {
+            directoryMemoryCache[cacheKey] = filtered
+            val canSnapshot = allChildren.isNotEmpty() ||
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager())
+            if (canSnapshot) {
+                backgroundSnapshotScope.launch {
+                    runCatching {
+                        db.replaceDirectoryChildren(
+                            rootPath = rootPath,
+                            directoryPath = cleanDir,
+                            children = allChildren,
+                            dirLastModifiedMillis = dirMtime
+                        )
+                    }
+                }
             }
         }
         return filtered
+    }
+
+    private fun buildOwnAppFallbackEntries(
+        context: Context,
+        cleanDir: String,
+        sortOrder: FileSortOrder
+    ): List<FileEntry> {
+        if (!cleanDir.endsWith("/Android/data")) return emptyList()
+        val ownAppDir = runCatching { context.getExternalFilesDir(null)?.parentFile }.getOrNull()
+        if (ownAppDir != null && ownAppDir.exists() && ownAppDir.isDirectory &&
+            ownAppDir.parentFile?.absolutePath?.trimEnd('/') == cleanDir
+        ) {
+            return sortEntries(listOf(toFileEntry(ownAppDir, computeChildCount = false)), sortOrder)
+        }
+        return emptyList()
     }
 
     /**
@@ -1070,6 +1128,14 @@ object FileExplorerEngine {
         force: Boolean = false
     ): List<FileEntry>? {
         val cleanDir = directoryPath.trimEnd('/').ifEmpty { "/" }
+        val isRestricted = SafStorageBridge.isRestrictedAndroidStoragePath(cleanDir)
+        if (isRestricted) {
+            val mountedSaf = SafStorageBridge.resolveMountedSafPathForLocalPath(context, cleanDir)
+            if (mountedSaf != null) {
+                return SafStorageBridge.listSafDirectory(context, mountedSaf, showHidden, sortOrder)
+            }
+            return null
+        }
         val dirFile = File(cleanDir)
         if (!dirFile.exists() || !dirFile.isDirectory) return null
         val dirMtime = runCatching { dirFile.lastModified() }.getOrDefault(0L)
@@ -1080,19 +1146,23 @@ object FileExplorerEngine {
                 return null
             }
         }
-        val allChildren = listDirectory(cleanDir, showHidden = true, sortOrder = sortOrder)
+        val allChildren = listDirectoryRaw(cleanDir, showHidden = true, sortOrder = sortOrder) ?: return null
         // Clear any stale cached sort/hidden variants for this directory
         directoryMemoryCache.keys.removeIf { it.directoryPath == cleanDir }
         val filtered = if (showHidden) allChildren else allChildren.filter { !it.isHidden }
         directoryMemoryCache[DirectoryCacheKey(cleanDir, showHidden, sortOrder)] = filtered
-        backgroundSnapshotScope.launch {
-            runCatching {
-                db.replaceDirectoryChildren(
-                    rootPath = rootPath,
-                    directoryPath = cleanDir,
-                    children = allChildren,
-                    dirLastModifiedMillis = dirMtime
-                )
+        val canSnapshot = allChildren.isNotEmpty() ||
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager())
+        if (canSnapshot) {
+            backgroundSnapshotScope.launch {
+                runCatching {
+                    db.replaceDirectoryChildren(
+                        rootPath = rootPath,
+                        directoryPath = cleanDir,
+                        children = allChildren,
+                        dirLastModifiedMillis = dirMtime
+                    )
+                }
             }
         }
         return filtered

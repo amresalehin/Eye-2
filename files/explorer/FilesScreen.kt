@@ -234,6 +234,16 @@ fun FilesScreen(
     LaunchedEffect(externalRefreshNonce) {
         if (externalRefreshNonce > 0) refreshNonce++
     }
+    var previousHasAllFiles by remember { mutableStateOf(hasAllFiles) }
+    LaunchedEffect(hasAllFiles) {
+        if (hasAllFiles && !previousHasAllFiles) {
+            withContext(Dispatchers.IO) {
+                FileExplorerEngine.invalidateDirectoryCaches(context)
+            }
+            refreshNonce++
+        }
+        previousHasAllFiles = hasAllFiles
+    }
 
     // Persisted global display preferences + per-folder overrides
     var globalSortOrder by remember { mutableStateOf(FilesPreferencesStore.loadSortOrder(context)) }
@@ -1219,6 +1229,67 @@ fun FilesScreen(
                             )
                         }
                         FilledTonalButton(onClick = { requestAllFilesAccess(context) }) {
+                            Text("Grant")
+                        }
+                    }
+                }
+            }
+
+            // Android 11+ restricted folder (Android/data, Android/obb) SAF grant banner
+            val showRestrictedAndroidBanner = remember(
+                isOnLanding,
+                activeCategory,
+                isSearchActive,
+                isCurrentSaf,
+                currentPath,
+                refreshNonce,
+                resumeTick
+            ) {
+                !isOnLanding &&
+                    activeCategory == null &&
+                    !isSearchActive &&
+                    !isCurrentSaf &&
+                    SafStorageBridge.isRestrictedAndroidStoragePath(currentPath) &&
+                    SafStorageBridge.resolveMountedSafPathForLocalPath(context, currentPath) == null
+            }
+            if (showRestrictedAndroidBanner) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Restricted Android folder",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Android blocks direct access to Android/data and Android/obb. Grant folder access via the system picker to view contents.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                safTreeLauncher.launch(
+                                    SafStorageBridge.buildRestrictedFolderTreeIntent(currentPath)
+                                )
+                            }
+                        ) {
                             Text("Grant")
                         }
                     }

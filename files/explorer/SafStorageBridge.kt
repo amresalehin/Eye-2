@@ -39,6 +39,64 @@ object SafStorageBridge {
 
     fun isSafPath(path: String): Boolean = path.startsWith(SAF_PATH_PREFIX)
 
+    fun isRestrictedAndroidStoragePath(path: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        if (isSafPath(path)) return false
+        val clean = path.trimEnd('/')
+        return clean.endsWith("/Android/data") ||
+            clean.contains("/Android/data/") ||
+            clean.endsWith("/Android/obb") ||
+            clean.contains("/Android/obb/")
+    }
+
+    fun buildRestrictedFolderTreeIntent(localPath: String): Intent {
+        val clean = localPath.trimEnd('/')
+        val primaryRoot = runCatching {
+            android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        }.getOrDefault("/storage/emulated/0")
+        val relative = when {
+            clean == primaryRoot -> ""
+            clean.startsWith("$primaryRoot/") -> clean.removePrefix("$primaryRoot/")
+            clean.contains("/Android/data") -> clean.substring(clean.indexOf("/Android/data") + 1)
+            clean.contains("/Android/obb") -> clean.substring(clean.indexOf("/Android/obb") + 1)
+            else -> ""
+        }
+        val initialUri = if (relative.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:$relative"
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        return buildOpenTreeIntent(initialUri)
+    }
+
+    fun resolveMountedSafPathForLocalPath(context: Context, localPath: String): String? {
+        if (isSafPath(localPath)) return localPath
+        val clean = localPath.trimEnd('/')
+        val primaryRoot = runCatching {
+            android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        }.getOrDefault("/storage/emulated/0")
+        if (!clean.startsWith("$primaryRoot/") && clean != primaryRoot) return null
+        val targetRel = clean.removePrefix(primaryRoot).trimStart('/')
+        val targetDocId = "primary:$targetRel"
+        for (root in loadMountedRoots(context)) {
+            val treeDocId = runCatching {
+                DocumentsContract.getTreeDocumentId(Uri.parse(root.treeUri))
+            }.getOrNull() ?: continue
+            val normTree = treeDocId.trimEnd('/')
+            if (targetDocId.equals(normTree, ignoreCase = false) ||
+                targetDocId.startsWith("$normTree/", ignoreCase = false)
+            ) {
+                return encodeSafPath(root.treeUri, targetDocId)
+            }
+        }
+        return null
+    }
+
     fun encodeSafPath(treeUri: String, documentId: String): String =
         "$SAF_PATH_PREFIX$treeUri||$documentId"
 

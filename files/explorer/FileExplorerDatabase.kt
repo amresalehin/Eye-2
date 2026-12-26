@@ -372,6 +372,12 @@ class FileExplorerDatabase(context: Context) :
                 )
             }
             db.delete("indexed_files", "root_path = ?", arrayOf(rootPath))
+            val cleanRoot = rootPath.trimEnd('/').ifEmpty { "/" }
+            db.delete(
+                "directory_snapshots",
+                "directory_path = ? OR directory_path LIKE ?",
+                arrayOf(cleanRoot, "$cleanRoot/%")
+            )
             val stmt = db.compileStatement(
                 """
                 INSERT OR REPLACE INTO indexed_files(
@@ -466,6 +472,7 @@ class FileExplorerDatabase(context: Context) :
                     null
                 }
                 val delStmt = db.compileStatement("DELETE FROM indexed_files WHERE path = ?")
+                val affectedParents = HashSet<String>()
                 try {
                     for (path in deletedPaths) {
                         if (delFtsStmt != null) {
@@ -476,6 +483,11 @@ class FileExplorerDatabase(context: Context) :
                         delStmt.clearBindings()
                         delStmt.bindString(1, path)
                         delStmt.executeUpdateDelete()
+                        val parent = parentDirOf(path, rootPath)
+                        if (parent.isNotEmpty()) affectedParents.add(parent)
+                    }
+                    for (parent in affectedParents) {
+                        db.delete("directory_snapshots", "directory_path = ?", arrayOf(parent))
                     }
                 } finally {
                     delFtsStmt?.close()
@@ -844,6 +856,10 @@ class FileExplorerDatabase(context: Context) :
     fun invalidateDirectorySnapshot(directoryPath: String) {
         val clean = directoryPath.trimEnd('/').ifEmpty { "/" }
         writableDatabase.delete("directory_snapshots", "directory_path = ?", arrayOf(clean))
+    }
+
+    fun invalidateAllDirectorySnapshots() {
+        writableDatabase.delete("directory_snapshots", null, null)
     }
 
     /**

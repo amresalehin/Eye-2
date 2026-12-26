@@ -355,4 +355,109 @@ class FileExplorerDatabaseTest {
 
         db.close()
     }
+
+    @Test
+    fun loadDirectoryFastShowsAndroidEmptyAndNoMediaFoldersEvenAfterMediaStoreRootSync() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = FileExplorerDatabase.getInstance(context)
+        FileExplorerEngine.invalidateDirectoryCaches(context)
+
+        val fakeRoot = tempFolder.newFolder("emulated_0")
+        val dcimDir = File(fakeRoot, "DCIM").apply { mkdirs() }
+        File(dcimDir, "photo.jpg").writeBytes(byteArrayOf(1, 2, 3))
+        val androidDir = File(fakeRoot, "Android").apply { mkdirs() }
+        File(androidDir, "data").mkdirs()
+        File(androidDir, "obb").mkdirs()
+        File(androidDir, "media").mkdirs()
+        val emptyDir = File(fakeRoot, "EmptyFolder").apply { mkdirs() }
+        val noMediaDir = File(fakeRoot, "PrivateVault").apply { mkdirs() }
+        File(noMediaDir, ".nomedia").writeText("")
+        File(noMediaDir, "notes.md").writeText("hello")
+
+        // Simulate MediaStore-only root sync: only DCIM/photo.jpg is indexed, Android/EmptyFolder/PrivateVault are absent
+        val now = System.currentTimeMillis()
+        db.replaceRootIndex(
+            rootPath = fakeRoot.absolutePath,
+            entries = listOf(
+                FileEntry(dcimDir.absolutePath, "DCIM", true, 0L, now, "", "inode/directory"),
+                FileEntry(File(dcimDir, "photo.jpg").absolutePath, "photo.jpg", false, 3L, now, "jpg", "image/jpeg", category = FileCategory.IMAGES)
+            ),
+            syncedAtMillis = now,
+            syncSource = "mediastore"
+        )
+
+        val sort = FileSortOrder(FileSortField.NAME, ascending = true, foldersFirst = true)
+        val rootEntries = FileExplorerEngine.loadDirectoryFast(
+            context = context,
+            rootPath = fakeRoot.absolutePath,
+            directoryPath = fakeRoot.absolutePath,
+            showHidden = false,
+            sortOrder = sort
+        )
+        val rootNames = rootEntries.map { it.name }.toSet()
+        assertTrue("Android folder must be visible", "Android" in rootNames)
+        assertTrue("DCIM folder must be visible", "DCIM" in rootNames)
+        assertTrue("Empty folder must be visible", emptyDir.name in rootNames)
+        assertTrue(".nomedia folder must be visible", noMediaDir.name in rootNames)
+
+        // Browsing inside Android and PrivateVault must show their real contents
+        val androidChildren = FileExplorerEngine.loadDirectoryFast(
+            context = context,
+            rootPath = fakeRoot.absolutePath,
+            directoryPath = androidDir.absolutePath,
+            showHidden = false,
+            sortOrder = sort
+        ).map { it.name }.toSet()
+        assertEquals(setOf("data", "media", "obb"), androidChildren)
+
+        val noMediaChildren = FileExplorerEngine.loadDirectoryFast(
+            context = context,
+            rootPath = fakeRoot.absolutePath,
+            directoryPath = noMediaDir.absolutePath,
+            showHidden = false,
+            sortOrder = sort
+        ).map { it.name }
+        assertEquals(listOf("notes.md"), noMediaChildren)
+    }
+
+    @Test
+    fun replaceRootIndexClearsStaleDirectorySnapshots() {
+        val db = openFreshDb()
+        val rootPath = "/storage/emulated/0"
+        val now = System.currentTimeMillis()
+
+        db.replaceDirectoryChildren(
+            rootPath = rootPath,
+            directoryPath = rootPath,
+            children = listOf(
+                FileEntry("$rootPath/Android", "Android", true, 0L, now, "", "inode/directory")
+            ),
+            dirLastModifiedMillis = now
+        )
+        assertNotNull(db.loadDirectorySnapshot(rootPath))
+
+        // Full MediaStore root index replacement must clear stale directory_snapshots
+        // so the next directory open re-reads real folders from disk instead of MediaStore-only rows.
+        db.replaceRootIndex(
+            rootPath = rootPath,
+            entries = listOf(
+                FileEntry("$rootPath/DCIM", "DCIM", true, 0L, now, "", "inode/directory")
+            ),
+            syncedAtMillis = now,
+            syncSource = "mediastore"
+        )
+        assertNull("replaceRootIndex must clear directory_snapshots for the root", db.loadDirectorySnapshot(rootPath))
+        db.close()
+    }
+
+    @Test
+    fun restrictedAndroidStoragePathDetectionTargetsOnlyDataAndObb() {
+        assertFalse(SafStorageBridge.isRestrictedAndroidStoragePath("/storage/emulated/0/Android"))
+        assertFalse(SafStorageBridge.isRestrictedAndroidStoragePath("/storage/emulated/0/Android/media"))
+        assertTrue(SafStorageBridge.isRestrictedAndroidStoragePath("/storage/emulated/0/Android/data"))
+        assertTrue(SafStorageBridge.isRestrictedAndroidStoragePath("/storage/emulated/0/Android/data/com.example.app"))
+        assertTrue(SafStorageBridge.isRestrictedAndroidStoragePath("/storage/emulated/0/Android/obb"))
+        assertTrue(SafStorageBridge.isRestrictedAndroidStoragePath("/storage/emulated/0/Android/obb/com.example.game"))
+        assertFalse(SafStorageBridge.isRestrictedAndroidStoragePath("saf::content://tree||primary:Android/data"))
+    }
 }
