@@ -282,7 +282,27 @@ class IndexingForegroundService : Service() {
         val title = taskDisplayName(taskKey)
         val initialNotification = buildAggregateNotificationOrNull()
             ?: buildNotification(title, "Starting…", 0, 0, paused = false)
-        startForegroundCompat(initialNotification)
+        try {
+            startForegroundCompat(initialNotification)
+        } catch (e: Exception) {
+            val isFgsStartBlocked = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is android.app.ForegroundServiceStartNotAllowedException) ||
+                e is SecurityException ||
+                e is IllegalStateException
+            if (!isFgsStartBlocked) throw e
+            android.util.Log.w("IndexingService", "Cannot start foreground for $taskKey: ${e.message}", e)
+            updateState(
+                task = taskKey,
+                running = false,
+                paused = false,
+                error = "Unable to start background indexing service: ${e.localizedMessage ?: e.javaClass.simpleName}"
+            )
+            if (taskKey in RESUMABLE_TASKS) {
+                IndexingResumeWorker.enqueue(applicationContext, listOf(taskKey))
+            }
+            stopServiceIfIdle()
+            return START_NOT_STICKY
+        }
         // Allow OCR, AI Vision, Face Scan, and Location to run concurrently;
         // only guard against duplicate launches of the exact same task slot.
         synchronized(notificationLock) {

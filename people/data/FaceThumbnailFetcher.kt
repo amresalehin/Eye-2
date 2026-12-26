@@ -100,9 +100,8 @@ class FaceThumbnailFetcher(
             if (!decoded.bitmap.isRecycled) decoded.bitmap.recycle()
         } ?: return null
 
-        if (!cropped.isRecycled) {
-            avatarMemoryCache.put(cacheKey, cropped)
-        }
+        if (cropped.isRecycled) return null
+        avatarMemoryCache.put(cacheKey, cropped)
         runCatching {
             cacheFile.parentFile?.mkdirs()
             val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
@@ -196,9 +195,26 @@ class FaceThumbnailFetcher(
             val cropH = side.roundToInt().coerceIn(1, source.height - top)
             val crop = Bitmap.createBitmap(source, left, top, cropW, cropH)
             return if (cropW == targetSize && cropH == targetSize) {
-                crop
+                if (crop === source) {
+                    crop.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    crop
+                }
             } else {
-                Bitmap.createScaledBitmap(crop, targetSize, targetSize, true).also { crop.recycle() }
+                val scaled = try {
+                    Bitmap.createScaledBitmap(crop, targetSize, targetSize, true)
+                } catch (t: Throwable) {
+                    if (crop !== source && !crop.isRecycled) crop.recycle()
+                    throw t
+                }
+                if (crop !== source && crop !== scaled && !crop.isRecycled) {
+                    crop.recycle()
+                }
+                if (scaled === source) {
+                    scaled.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    scaled
+                }
             }
         }
     }

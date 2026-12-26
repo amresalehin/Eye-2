@@ -247,8 +247,8 @@ class FaceIndexingRepository(
                 try {
                     collected.addAll(engine.detectAndEmbed(working, detectionThreshold))
                 } finally {
-                    if (working !== frame) working.recycle()
-                    frame.recycle()
+                    if (working !== frame && !working.isRecycled) working.recycle()
+                    if (!frame.isRecycled) frame.recycle()
                 }
             }
         } finally {
@@ -258,15 +258,17 @@ class FaceIndexingRepository(
     }
 
     private fun downscaleIfNeeded(src: Bitmap, maxDim: Int): Bitmap {
-        val maxSide = maxOf(src.width, src.height)
-        if (maxSide <= maxDim || maxSide <= 0) return src
+        val softwareSrc = com.amresalehin.emregallery.people.engine.YoloFacePipeline.ensureSoftwareBitmap(src) ?: src
+        val maxSide = maxOf(softwareSrc.width, softwareSrc.height)
+        if (maxSide <= maxDim || maxSide <= 0) return softwareSrc
         val scale = maxDim.toFloat() / maxSide
-        return Bitmap.createScaledBitmap(
-            src,
-            (src.width * scale).toInt().coerceAtLeast(1),
-            (src.height * scale).toInt().coerceAtLeast(1),
-            true
-        )
+        val targetW = (softwareSrc.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (softwareSrc.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(softwareSrc, targetW, targetH, true)
+        if (softwareSrc !== src && softwareSrc !== scaled && !softwareSrc.isRecycled) {
+            softwareSrc.recycle()
+        }
+        return scaled
     }
 
     companion object {

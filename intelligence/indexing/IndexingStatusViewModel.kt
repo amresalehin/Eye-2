@@ -1103,14 +1103,27 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             val modelVersion = if (engineId == YoloFaceConstants.ENGINE_ID) YoloFaceConstants.MODEL_VERSION else BuffaloLFaceEngine.MODEL_VERSION
             val strategyVersion = if (engineId == YoloFaceConstants.ENGINE_ID) FaceClustering.STRATEGY_VERSION else MANUAL_CLUSTERING_STRATEGY_VERSION.toString()
             viewModelScope.launch {
-                val groupingRequired = withContext(Dispatchers.IO) {
-                    faceStore.isGroupingRequired(engineId, modelVersion, strategyVersion)
-                }
-                if (groupingRequired) {
-                    val dist = if (engineId == YoloFaceConstants.ENGINE_ID) _uiState.value.yoloClustering.clusterDistance else _uiState.value.clustering.clusterDistance
-                    runFaceClustering(dist, engineId, force = true)
-                } else {
-                    clearAndRescanFaces(onNeedsModelDownload = { onNeedsModelDownload(true) }, engineId = engineId)
+                try {
+                    val groupingRequired = withContext(Dispatchers.IO) {
+                        faceStore.isGroupingRequired(engineId, modelVersion, strategyVersion)
+                    }
+                    if (groupingRequired) {
+                        val dist = if (engineId == YoloFaceConstants.ENGINE_ID) _uiState.value.yoloClustering.clusterDistance else _uiState.value.clustering.clusterDistance
+                        runFaceClustering(dist, engineId, force = true)
+                    } else {
+                        clearAndRescanFaces(onNeedsModelDownload = { onNeedsModelDownload(true) }, engineId = engineId)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (e: Throwable) {
+                    val msg = e.localizedMessage ?: e.javaClass.simpleName
+                    _uiState.update { cur ->
+                        if (engineId == YoloFaceConstants.ENGINE_ID) {
+                            cur.copy(yoloFaceFinding = cur.yoloFaceFinding.copy(isRunning = false, error = msg))
+                        } else {
+                            cur.copy(faceFinding = cur.faceFinding.copy(isRunning = false, error = msg))
+                        }
+                    }
                 }
             }
             return
