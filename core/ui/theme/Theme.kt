@@ -136,18 +136,33 @@ fun resolveEmreGalleryDarkTheme(theme: String, systemDark: Boolean): Boolean = w
     else -> systemDark
 }
 
+/**
+ * Resolves a navigation-bar background for the available system-bar icon styles.
+ * Android 7.0/7.1 do not support dark navigation-bar icons, so light theme needs a dark scrim.
+ */
+fun resolveNavigationBarColor(darkTheme: Boolean, sdkInt: Int): Int =
+    if (!darkTheme && sdkInt < android.os.Build.VERSION_CODES.O) {
+        0x66000000
+    } else {
+        android.graphics.Color.TRANSPARENT
+    }
+
 /** Applies the selected palette to the Activity window before content is drawn. */
 fun applyEmreGalleryWindowTheme(window: Window, darkTheme: Boolean) {
     val colors = if (darkTheme) Dark else Light
     window.setBackgroundDrawable(ColorDrawable(colors.background.toArgb()))
     window.statusBarColor = android.graphics.Color.TRANSPARENT
-    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    window.navigationBarColor = resolveNavigationBarColor(
+        darkTheme = darkTheme,
+        sdkInt = android.os.Build.VERSION.SDK_INT
+    )
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false
     }
     WindowCompat.getInsetsController(window, window.decorView).apply {
         isAppearanceLightStatusBars = !darkTheme
-        isAppearanceLightNavigationBars = !darkTheme
+        isAppearanceLightNavigationBars =
+            !darkTheme && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
     }
 }
