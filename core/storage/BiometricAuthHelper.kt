@@ -1,6 +1,7 @@
 package com.amresalehin.emregallery.core.storage
 
 import android.content.Context
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -8,11 +9,23 @@ import androidx.fragment.app.FragmentActivity
 
 object BiometricAuthHelper {
 
-    fun isBiometricAvailable(context: Context): Boolean {
-        val biometricManager = BiometricManager.from(context)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+    /**
+     * Returns authenticator flags supported by the platform's BiometricPrompt implementation.
+     * Android 10 and earlier reject STRONG | DEVICE_CREDENTIAL; use WEAK for the legacy path.
+     */
+    fun allowedAuthenticatorsForSdk(sdkInt: Int): Int =
+        if (sdkInt < Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+
+    fun isBiometricAvailable(context: Context): Boolean {
+        val biometricManager = BiometricManager.from(context)
+        val authenticators = allowedAuthenticatorsForSdk(Build.VERSION.SDK_INT)
         return biometricManager.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
@@ -54,11 +67,7 @@ object BiometricAuthHelper {
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
+            .setAllowedAuthenticators(allowedAuthenticatorsForSdk(Build.VERSION.SDK_INT))
             .build()
 
         biometricPrompt.authenticate(promptInfo)
