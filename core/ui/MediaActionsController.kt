@@ -64,7 +64,7 @@ class MediaActionsController(
     fun permanentlyDelete(items: List<MediaItem>) {
         if (items.isEmpty()) return
         val itemUris = items.map { it.uri }.distinct()
-        if (hasAllFilesAccess()) {
+        if (hasAllFilesAccess(context)) {
             scope.launch {
                 val deleted = withContext(Dispatchers.IO) {
                     itemUris.filter { uri ->
@@ -131,7 +131,7 @@ class MediaActionsController(
     fun restoreFromDeviceTrash(items: List<MediaItem>) {
         if (items.isEmpty()) return
         val uris = items.map { it.uri }.distinct()
-        if (hasAllFilesAccess()) {
+        if (hasAllFilesAccess(context)) {
             scope.launch {
                 val restoredUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val cv = ContentValues().apply {
@@ -180,7 +180,7 @@ class MediaActionsController(
     fun moveToDeviceTrash(items: List<MediaItem>) {
         if (items.isEmpty()) return
         val uris = items.map { it.uri }.distinct()
-        if (hasAllFilesAccess()) {
+        if (hasAllFilesAccess(context)) {
             scope.launch {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val cv = ContentValues().apply {

@@ -257,7 +257,7 @@ fun DeviceFoldersScreen(
     val pinnedFolders by prefsRepo.pinnedFolders.collectAsStateWithLifecycle(initialValue = emptySet())
     var selectedFolderPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selectionMode = selectedFolderPaths.isNotEmpty()
-    var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
+    var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess(context)) }
     var isScanningHiddenFolders by remember { mutableStateOf(false) }
     var isUserRefreshingHidden by remember { mutableStateOf(false) }
 
@@ -269,7 +269,7 @@ fun DeviceFoldersScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                allFilesGranted = hasAllFilesAccess()
+                allFilesGranted = hasAllFilesAccess(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -285,7 +285,7 @@ fun DeviceFoldersScreen(
     }
 
     fun triggerHiddenFolderScan(userInitiated: Boolean) {
-        val granted = hasAllFilesAccess()
+        val granted = hasAllFilesAccess(context)
         allFilesGranted = granted
         if (!granted) {
             if (userInitiated) {

@@ -78,11 +78,18 @@ fun openAppDetailsSettings(context: Context) {
     runCatching { context.startActivity(intent) }
 }
 
-fun hasAllFilesAccess(): Boolean {
+fun hasAllFilesAccess(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         android.os.Environment.isExternalStorageManager()
     } else {
-        true
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
     }
 }
 
@@ -100,6 +107,8 @@ fun requestAllFilesAccess(context: Context) {
         }
         intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
+    } else {
+        openAppDetailsSettings(context)
     }
 }
 

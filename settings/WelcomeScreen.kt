@@ -95,7 +95,7 @@ fun WelcomeScreen(
     var currentStep by remember { mutableIntStateOf(initialStep) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var notificationGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
-    var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
+    var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess(context)) }
     var permissionSequenceActive by remember { mutableStateOf(false) }
     var notificationRequestedOnce by remember { mutableStateOf(false) }
     var mediaRequestedOnce by remember { mutableStateOf(false) }
@@ -119,7 +119,7 @@ fun WelcomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 mediaGranted = hasMediaPermission(context)
                 notificationGranted = hasNotificationPermission(context)
-                allFilesGranted = hasAllFilesAccess()
+                allFilesGranted = hasAllFilesAccess(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -131,6 +131,7 @@ fun WelcomeScreen(
     ) {
         mediaRequestedOnce = true
         mediaGranted = hasMediaPermission(context)
+        allFilesGranted = hasAllFilesAccess(context)
         if (!mediaGranted) permissionSequenceActive = false
     }
 
@@ -145,7 +146,7 @@ fun WelcomeScreen(
     val allFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        allFilesGranted = hasAllFilesAccess()
+        allFilesGranted = hasAllFilesAccess(context)
         if (!allFilesGranted) permissionSequenceActive = false
     }
 
@@ -158,10 +159,12 @@ fun WelcomeScreen(
             )
             Build.VERSION.SDK_INT >= 29 -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
                 Manifest.permission.ACCESS_MEDIA_LOCATION
             )
             else -> arrayOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
             )
         }
         val activity = findHostActivity(context)
@@ -211,7 +214,11 @@ fun WelcomeScreen(
             }
             allFilesLauncher.launch(intent)
         } else {
-            allFilesGranted = true
+            val granted = hasAllFilesAccess(context)
+            allFilesGranted = granted
+            if (!granted) {
+                requestMedia()
+            }
         }
     }
 

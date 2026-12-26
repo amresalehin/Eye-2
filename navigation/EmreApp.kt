@@ -127,7 +127,7 @@ fun EmreApp(
     val hasCompletedWelcome = generalPrefs.hasCompletedWelcomeFlow || LaunchState.welcomeCompleted
     val hasMediaPerm = remember(context, permissionCheckVersion) { hasMediaPermission(context) }
     val hasNotifPerm = remember(context, permissionCheckVersion) { hasNotificationPermission(context) }
-    val hasAllFilesPerm = remember(permissionCheckVersion) { hasAllFilesAccess() }
+    val hasAllFilesPerm = remember(context, permissionCheckVersion) { hasAllFilesAccess(context) }
     val allRequiredPermissions = hasMediaPerm &&
         (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasNotifPerm) &&
         hasAllFilesPerm

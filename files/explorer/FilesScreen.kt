@@ -168,7 +168,7 @@ fun FilesScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val hasAllFiles = remember(isVisible, resumeTick) { hasAllFilesAccess() }
+    val hasAllFiles = remember(context, isVisible, resumeTick) { hasAllFilesAccess(context) }
 
     val initialRoot = remember { FileExplorerEngine.primaryStorageRootPath() }
     val restoredTabs = remember { FilesPreferencesStore.loadSavedTabs(context, initialRoot) }

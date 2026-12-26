@@ -49,23 +49,73 @@ object SafStorageBridge {
             clean.contains("/Android/obb/")
     }
 
+    /**
+     * Parses a local filesystem path into its SAF ExternalStorageProvider `(volumeId, relativePath)` pair.
+     * Supports both primary internal storage (`/storage/emulated/0/...` -> `primary`) and removable
+     * SD card / USB OTG volumes (`/storage/XXXX-XXXX/...` -> `XXXX-XXXX`).
+     */
+    fun parseExternalStorageVolumeAndRelativePath(
+        localPath: String,
+        primaryRoot: String = "/storage/emulated/0"
+    ): Pair<String, String>? {
+        val clean = localPath.trim().trimEnd('/')
+        if (clean.isEmpty() || isSafPath(clean)) return null
+        val normPrimary = primaryRoot.trim().trimEnd('/')
+        if (normPrimary.isNotEmpty()) {
+            if (clean == normPrimary) return "primary" to ""
+            if (clean.startsWith("$normPrimary/")) {
+                return "primary" to clean.removePrefix("$normPrimary/").trimStart('/')
+            }
+        }
+        if (clean.startsWith("/storage/")) {
+            val afterStorage = clean.removePrefix("/storage/")
+            val volumeId = afterStorage.substringBefore('/')
+            if (volumeId.isNotBlank() &&
+                !volumeId.equals("emulated", ignoreCase = true) &&
+                !volumeId.equals("self", ignoreCase = true)
+            ) {
+                val relative = if (afterStorage.contains('/')) {
+                    afterStorage.substringAfter('/').trimStart('/')
+                } else {
+                    ""
+                }
+                return volumeId to relative
+            }
+        }
+        return null
+    }
+
+    /**
+     * Checks whether [targetDocId] falls within [treeDocId] (handling both root-level `VOLUME:` and
+     * subdirectory `VOLUME:Android/data` SAF grants).
+     */
+    fun isDocumentIdWithinTree(targetDocId: String, treeDocId: String): Boolean {
+        val normTree = treeDocId.trimEnd('/')
+        val normTarget = targetDocId.trimEnd('/')
+        if (normTarget == normTree) return true
+        if (normTree.endsWith(':')) {
+            return normTarget.startsWith(normTree, ignoreCase = false)
+        }
+        return normTarget.startsWith("$normTree/", ignoreCase = false)
+    }
+
     fun buildRestrictedFolderTreeIntent(localPath: String): Intent {
         val clean = localPath.trimEnd('/')
         val primaryRoot = runCatching {
             android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         }.getOrDefault("/storage/emulated/0")
-        val relative = when {
-            clean == primaryRoot -> ""
-            clean.startsWith("$primaryRoot/") -> clean.removePrefix("$primaryRoot/")
-            clean.contains("/Android/data") -> clean.substring(clean.indexOf("/Android/data") + 1)
-            clean.contains("/Android/obb") -> clean.substring(clean.indexOf("/Android/obb") + 1)
-            else -> ""
+        val parsed = parseExternalStorageVolumeAndRelativePath(clean, primaryRoot)
+        val docId = when {
+            parsed != null && parsed.second.isNotEmpty() -> "${parsed.first}:${parsed.second}"
+            clean.contains("/Android/data") -> "primary:${clean.substring(clean.indexOf("/Android/data") + 1)}"
+            clean.contains("/Android/obb") -> "primary:${clean.substring(clean.indexOf("/Android/obb") + 1)}"
+            else -> null
         }
-        val initialUri = if (relative.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val initialUri = if (docId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 DocumentsContract.buildDocumentUri(
                     "com.android.externalstorage.documents",
-                    "primary:$relative"
+                    docId
                 )
             }.getOrNull()
         } else {
@@ -76,21 +126,17 @@ object SafStorageBridge {
 
     fun resolveMountedSafPathForLocalPath(context: Context, localPath: String): String? {
         if (isSafPath(localPath)) return localPath
-        val clean = localPath.trimEnd('/')
         val primaryRoot = runCatching {
             android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         }.getOrDefault("/storage/emulated/0")
-        if (!clean.startsWith("$primaryRoot/") && clean != primaryRoot) return null
-        val targetRel = clean.removePrefix(primaryRoot).trimStart('/')
-        val targetDocId = "primary:$targetRel"
+        val (volumeId, targetRel) = parseExternalStorageVolumeAndRelativePath(localPath, primaryRoot)
+            ?: return null
+        val targetDocId = "$volumeId:$targetRel"
         for (root in loadMountedRoots(context)) {
             val treeDocId = runCatching {
                 DocumentsContract.getTreeDocumentId(Uri.parse(root.treeUri))
             }.getOrNull() ?: continue
-            val normTree = treeDocId.trimEnd('/')
-            if (targetDocId.equals(normTree, ignoreCase = false) ||
-                targetDocId.startsWith("$normTree/", ignoreCase = false)
-            ) {
+            if (isDocumentIdWithinTree(targetDocId, treeDocId)) {
                 return encodeSafPath(root.treeUri, targetDocId)
             }
         }
@@ -356,11 +402,7 @@ object SafStorageBridge {
     }
 
     fun inspectElevatedAccess(context: Context): ElevatedStorageStatus {
-        val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            android.os.Environment.isExternalStorageManager()
-        } else {
-            true
-        }
+        val hasAllFiles = com.amresalehin.emregallery.core.media.hasAllFilesAccess(context)
         val shizukuInstalled = runCatching {
             context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
             true
