@@ -19,12 +19,8 @@ internal class PicturesBeside(private val resolver: ContentResolver, private val
     /** Folder ids from the added folder down to the one holding the document. */
     private val trail: List<String>? by lazy {
         if (!DocumentsContract.isTreeUri(document)) return@lazy null
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            runCatching { DocumentsContract.findDocumentPath(resolver, document)?.path }
-                .getOrNull()?.dropLast(1)?.takeIf { it.isNotEmpty() }
-        } else {
-            runCatching { listOf(DocumentsContract.getTreeDocumentId(document)) }.getOrNull()
-        }
+        runCatching { DocumentsContract.findDocumentPath(resolver, document)?.path }
+            .getOrNull()?.dropLast(1)?.takeIf { it.isNotEmpty() }
     }
 
     private val listings = HashMap<String, List<ChildDoc>?>()

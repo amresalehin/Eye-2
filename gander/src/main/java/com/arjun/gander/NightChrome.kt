@@ -129,7 +129,7 @@ internal class NightChrome(private val activity: AppCompatActivity) {
         // Named rather than cleared on the way back: a cleared tint is no tint, and these
         // icons are black paths that the tint in their own XML colours
         val icons = ColorStateList.valueOf(p.onSurface)
-        toolbar.menu.forEach { if (it.icon != null) androidx.core.view.MenuItemCompat.setIconTintList(it, icons) }
+        toolbar.menu.forEach { if (it.icon != null) it.iconTintList = icons }
         toolbar.overflowIcon?.let { toolbar.overflowIcon = it.mutate().apply { setTint(p.controlNormal) } }
         if (!phoneIsDark) menuTheme.setTo(if (night) menuAtNight else menuAsPhone)
 

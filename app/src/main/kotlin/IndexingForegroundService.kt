@@ -207,8 +207,21 @@ class IndexingForegroundService : Service() {
         val requestedTask = intent?.getStringExtra(EXTRA_TASK)
 
         if (action == ACTION_CANCEL) {
-            val targets = if (requestedTask != null) listOf(requestedTask) else taskJobs.keys.toList()
-            if (requestedTask == null) RESUMABLE_TASKS.forEach { markAutoTask(applicationContext, it, false) }
+            val targets = if (requestedTask != null) {
+                listOf(requestedTask)
+            } else {
+                val activeSnapshotKeys = _taskStates.value.filterValues { it.running || it.paused }.keys
+                (taskJobs.keys + activeSnapshotKeys + getUnfinishedAndPendingTasks(applicationContext)).distinct()
+            }
+            if (requestedTask == null) {
+                RESUMABLE_TASKS.forEach {
+                    markAutoTask(applicationContext, it, false)
+                    markTaskUnfinished(applicationContext, it, false)
+                    removePendingResumeTask(applicationContext, it)
+                }
+                clearVisualGraphMode(applicationContext)
+                IndexingResumeWorker.cancel(applicationContext)
+            }
             for (t in targets) {
                 synchronized(notificationLock) { taskJobs.remove(t) }?.cancel()
                 markAutoTask(applicationContext, t, false)
@@ -217,6 +230,9 @@ class IndexingForegroundService : Service() {
                 if (t == TASK_VISUAL_GRAPH) clearVisualGraphMode(applicationContext)
                 pauseSignalFor(t).value = false
                 updateState(task = t, running = false, paused = false, error = "Cancelled")
+            }
+            if (requestedTask != null && getUnfinishedAndPendingTasks(applicationContext).isEmpty()) {
+                IndexingResumeWorker.cancel(applicationContext)
             }
             stopServiceIfIdle()
             return START_NOT_STICKY
@@ -240,6 +256,28 @@ class IndexingForegroundService : Service() {
             val activeTargets = (if (requestedTask != null) listOf(requestedTask) else taskJobs.keys.toList())
                 .filter { taskJobs[it]?.isActive == true }
             if (activeTargets.isEmpty()) {
+                if (requestedTask != null) {
+                    pauseSignalFor(requestedTask).value = false
+                    updateState(task = requestedTask, running = false, paused = false)
+                    if (requestedTask in RESUMABLE_TASKS) {
+                        serviceScope.launch {
+                            if (canAutoRunTask(applicationContext, requestedTask)) {
+                                startResumableTask(applicationContext, requestedTask)
+                            }
+                        }
+                        return START_STICKY
+                    }
+                    stopServiceIfIdle()
+                    return START_NOT_STICKY
+                }
+                val restartTargets = getUnfinishedAndPendingTasks(applicationContext)
+                if (restartTargets.isNotEmpty()) {
+                    savePendingResumeTasks(applicationContext, restartTargets)
+                    serviceScope.launch {
+                        resumePendingTimeoutTasksIfAny(applicationContext)
+                    }
+                    return START_STICKY
+                }
                 stopServiceIfIdle()
                 return START_NOT_STICKY
             }
@@ -254,8 +292,8 @@ class IndexingForegroundService : Service() {
         if (action == ACTION_STATUS) {
             val activeKeys = taskJobs.filterValues { it.isActive }.keys
             if (activeKeys.isEmpty()) {
-                listOf(TASK_OCR, TASK_FACE, TASK_LOCATION, TASK_MODEL, TASK_AI, TASK_SEMANTIC, TASK_SEMANTIC_MODEL, TASK_KNOWLEDGE, TASK_SPEECH, TASK_VISUAL_GRAPH, TASK_BOOKMARKS).forEach { t ->
-                    updateState(task = t, running = false, paused = false, error = null)
+                _taskStates.value.values.filter { it.running || it.paused }.forEach { snap ->
+                    updateState(task = snap.task, running = false, paused = false, error = null)
                 }
                 stopServiceIfIdle()
             } else {
@@ -280,38 +318,12 @@ class IndexingForegroundService : Service() {
             else -> return START_NOT_STICKY
         }
         val title = taskDisplayName(taskKey)
-        val initialNotification = runCatching {
-            buildAggregateNotificationOrNull()
-                ?: buildNotification(title, "Starting…", 0, 0, paused = false)
-        }.getOrElse {
-            NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_app_logo)
-                .setContentTitle(title)
-                .setContentText("Starting…")
-                .setOngoing(true)
-                .setSilent(true)
-                .build()
-        }
+        val initialNotification = buildAggregateNotificationOrNull()
+            ?: buildNotification(title, "Starting…", 0, 0, paused = false)
         try {
             startForegroundCompat(initialNotification)
-        } catch (e: Exception) {
-            val isFgsStartBlocked = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                e is android.app.ForegroundServiceStartNotAllowedException) ||
-                e is SecurityException ||
-                e is IllegalStateException
-            if (!isFgsStartBlocked) throw e
-            android.util.Log.w("IndexingService", "Cannot start foreground for $taskKey: ${e.message}", e)
-            updateState(
-                task = taskKey,
-                running = false,
-                paused = false,
-                error = "Unable to start background indexing service: ${e.localizedMessage ?: e.javaClass.simpleName}"
-            )
-            if (taskKey in RESUMABLE_TASKS) {
-                IndexingResumeWorker.enqueue(applicationContext, listOf(taskKey))
-            }
-            stopServiceIfIdle()
-            return START_NOT_STICKY
+        } catch (e: Throwable) {
+            android.util.Log.w("IndexingService", "startForeground rejected for $action: ${e.message}", e)
         }
         // Allow OCR, AI Vision, Face Scan, and Location to run concurrently;
         // only guard against duplicate launches of the exact same task slot.
@@ -527,7 +539,7 @@ class IndexingForegroundService : Service() {
             )
         }
         val initialPaused = pauseSignalFor(TASK_OCR).value
-        updateState(task = TASK_OCR, running = true, paused = initialPaused, processed = photos.size - pending.size, total = photos.size, error = null)
+        updateState(task = TASK_OCR, running = true, paused = initialPaused, processed = photos.size - pending.size, total = photos.size, failed = 0, error = null)
         postProgress(TASK_OCR, "OCR", "${photos.size - pending.size} / ${photos.size}", photos.size - pending.size, photos.size, force = true)
         var completed = photos.size - pending.size
         var attempted = 0
@@ -633,9 +645,10 @@ class IndexingForegroundService : Service() {
                     completed++
                 }
                 val handled = (photos.size - pending.size) + attempted
-                updateState(task = TASK_OCR, processed = handled, total = photos.size, failed = failedCount)
+                updateState(task = TASK_OCR, processed = completed, total = photos.size, failed = failedCount)
                 if (attempted % 4 == 0 || attempted == pending.size) {
-                    postProgress(TASK_OCR, "OCR", "$handled / ${photos.size}", handled, photos.size)
+                    val label = if (failedCount > 0) "$completed / ${photos.size} ($failedCount failed)" else "$completed / ${photos.size}"
+                    postProgress(TASK_OCR, "OCR", label, handled.coerceAtMost(photos.size), photos.size)
                 }
                 kotlinx.coroutines.yield()
             }
@@ -755,7 +768,7 @@ class IndexingForegroundService : Service() {
             targetUrisOnly = targetUris,
             awaitIfResumed = { awaitResume(TASK_FACE); currentCoroutineContext().ensureActive() },
             onProgress = { p ->
-                val done = (alreadyDone + p.processed).coerceAtMost(relevantPhotos.size)
+                val done = p.processed.coerceAtMost(relevantPhotos.size)
                 val cluStateName = p.clusteringStage.state.name
                 val clusteringChanged = cluStateName != lastReportedClusteringState || cluStateName == "RUNNING"
                 if (done == 1 || done % 3 == 0 || done == relevantPhotos.size || clusteringChanged) {
@@ -1151,14 +1164,16 @@ class IndexingForegroundService : Service() {
         } else {
             allClips.filter { it.summary.isNullOrBlank() && it.aiTags.isEmpty() }
         }
-        val total = targets.size
-        if (total == 0) {
+        val totalTargets = targets.size
+        val totalClips = allClips.size
+        val alreadyEnriched = if (rescanAll) 0 else (totalClips - totalTargets).coerceAtLeast(0)
+        if (totalTargets == 0) {
             updateState(
                 task = TASK_BOOKMARKS,
                 running = false,
                 paused = false,
-                processed = allClips.size,
-                total = allClips.size,
+                processed = totalClips,
+                total = totalClips,
                 failed = 0,
                 currentItemName = "",
                 currentItemStatus = if (allClips.isEmpty()) "No bookmarks" else "All bookmarks enriched",
@@ -1167,21 +1182,21 @@ class IndexingForegroundService : Service() {
             return null
         }
 
-        var processed = 0
+        var processed = alreadyEnriched
         var failed = 0
         var lastFailureReason: String? = null
         updateState(
             task = TASK_BOOKMARKS,
             running = true,
             paused = pauseSignalFor(TASK_BOOKMARKS).value,
-            processed = 0,
-            total = total,
+            processed = processed,
+            total = totalClips,
             failed = 0,
             currentItemName = targets.first().title,
             currentItemStatus = "Starting…",
             error = null
         )
-        postProgress(TASK_BOOKMARKS, "Bookmarks", "0 / $total", 0, total, force = true)
+        postProgress(TASK_BOOKMARKS, "Bookmarks", "$processed / $totalClips", processed, totalClips, force = true)
 
         for (clip in targets) {
             awaitResume(TASK_BOOKMARKS)
@@ -1191,7 +1206,7 @@ class IndexingForegroundService : Service() {
                 running = true,
                 paused = pauseSignalFor(TASK_BOOKMARKS).value,
                 processed = processed,
-                total = total,
+                total = totalClips,
                 failed = failed,
                 currentItemName = clip.title,
                 currentItemStatus = "Enriching…",
@@ -1211,15 +1226,15 @@ class IndexingForegroundService : Service() {
                 running = true,
                 paused = pauseSignalFor(TASK_BOOKMARKS).value,
                 processed = processed,
-                total = total,
+                total = totalClips,
                 failed = failed,
                 currentItemName = clip.title,
-                currentItemStatus = "$processed / $total",
+                currentItemStatus = "$processed / $totalClips",
                 error = null
             )
-            postProgress(TASK_BOOKMARKS, "Bookmarks", "$processed / $total", processed, total)
+            postProgress(TASK_BOOKMARKS, "Bookmarks", "$processed / $totalClips", processed, totalClips)
         }
-        return if (failed > 0 && failed == total) lastFailureReason else null
+        return if (failed > 0 && failed == totalTargets) lastFailureReason else null
     }
 
     private suspend fun runAi(
@@ -1397,7 +1412,11 @@ class IndexingForegroundService : Service() {
                 .forEach { (root, _) ->
                     if (fullStorage != null && root.absolutePath == fullStorage.absolutePath) {
                         val children = root.listFiles()
-                            ?.filter { it.isDirectory && it.canRead() }
+                            ?.filter {
+                                it.isDirectory && it.canRead() && !it.name.startsWith(".") &&
+                                    !com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer
+                                        .isIgnoredDirectoryName(it.name)
+                            }
                             ?.sortedBy { it.name.lowercase() }
                             .orEmpty()
                         if (children.isEmpty()) add(root) else addAll(children)
@@ -1453,6 +1472,9 @@ class IndexingForegroundService : Service() {
             processed = 0,
             total = targetFiles.size,
             failed = 0,
+            bytes = 0L,
+            bytesTotal = 0L,
+            stage = "Transcribing",
             currentItemName = "",
             currentItemStatus = "",
             error = null
@@ -1477,6 +1499,8 @@ class IndexingForegroundService : Service() {
                 running = true,
                 processed = 0,
                 total = 0,
+                failed = 0,
+                stage = "Complete",
                 currentItemStatus = message
             )
             return null
@@ -1485,8 +1509,8 @@ class IndexingForegroundService : Service() {
         val vaultRoot = com.amresalehin.emregallery.pkm.vault.KnowledgeVaultManager.resolveVaultRoot(appCtx)
         var indexed = 0
         var skipped = 0
-        var failedByException = 0
-        val exceptionPaths = mutableSetOf<String>()
+        var failedCount = 0
+        val failedPaths = mutableSetOf<String>()
 
         targetFiles.forEachIndexed { index, file ->
             awaitResume(TASK_SPEECH)
@@ -1496,19 +1520,26 @@ class IndexingForegroundService : Service() {
                     file.absolutePath,
                     vaultRoot.absolutePath
                 )
-                val didIndex = com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.indexSingleFile(
+                val outcome = com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.indexSingleFileOutcome(
                     context = appCtx,
                     file = file,
                     isVaultRoot = inVault,
                     forceAudioTranscription = true,
                     rescanAll = rescanAll || retryFailedOnly
                 )
-                if (didIndex) indexed++ else skipped++
+                when (outcome) {
+                    com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.FileIndexOutcome.INDEXED -> indexed++
+                    com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.FileIndexOutcome.SKIPPED_UNCHANGED -> skipped++
+                    com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.FileIndexOutcome.FAILED -> {
+                        failedCount++
+                        failedPaths += file.absolutePath
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failedByException++
-                exceptionPaths += file.absolutePath
+                failedCount++
+                failedPaths += file.absolutePath
                 android.util.Log.w(
                     "IndexingService",
                     "Speech transcription failed for ${file.name}: ${error.message}",
@@ -1523,7 +1554,8 @@ class IndexingForegroundService : Service() {
                 paused = pauseSignalFor(TASK_SPEECH).value,
                 processed = processed,
                 total = targetFiles.size,
-                failed = failedByException,
+                failed = failedCount,
+                stage = "Transcribing",
                 currentItemName = file.name
             )
             refreshWakeLockLease()
@@ -1538,21 +1570,23 @@ class IndexingForegroundService : Service() {
             kotlinx.coroutines.yield()
         }
 
+        if (indexed > 0) {
+            com.amresalehin.emregallery.pkm.vault.KnowledgeLinkEvents.notifyChanged()
+        }
         val failedUris = runCatching {
             knowledgeStore.getFailedHashes(profile.knowledgeModelId).keys
         }.getOrDefault(emptySet())
         val failedFiles = targetFiles.filter { file ->
             com.amresalehin.emregallery.pkm.vault.KnowledgeUri.forFile(file.absolutePath) in failedUris ||
-                file.absolutePath in exceptionPaths
+                file.absolutePath in failedPaths
         }
-        val reportedFailed = maxOf(failedByException, failedFiles.size)
-        val reportedSkipped = (skipped - failedFiles.size).coerceAtLeast(0)
+        val reportedFailed = maxOf(failedCount, failedFiles.size)
         val summary = if (retryFailedOnly) {
             "Retried ${targetFiles.size} failed files · indexed $indexed" +
-                (if (failedFiles.isNotEmpty()) " · ${failedFiles.size} still failing" else "")
+                (if (reportedFailed > 0) " · $reportedFailed still failing" else "")
         } else {
             "Indexed $indexed of ${targetFiles.size}" +
-                (if (reportedSkipped > 0) " · $reportedSkipped unchanged/skipped" else "") +
+                (if (skipped > 0) " · $skipped unchanged/skipped" else "") +
                 (if (reportedFailed > 0) " · $reportedFailed failed" else "")
         }
         updateState(
@@ -1561,6 +1595,7 @@ class IndexingForegroundService : Service() {
             processed = targetFiles.size,
             total = targetFiles.size,
             failed = reportedFailed,
+            stage = "Complete",
             currentItemName = "",
             currentItemStatus = summary
         )
@@ -1591,14 +1626,36 @@ class IndexingForegroundService : Service() {
                             limit = Int.MAX_VALUE
                         )
                     }
+                    if (docs.isEmpty()) {
+                        updateState(
+                            task = TASK_VISUAL_GRAPH,
+                            running = true,
+                            paused = false,
+                            processed = 0,
+                            total = 0,
+                            failed = 0,
+                            bytes = 0L,
+                            bytesTotal = 0L,
+                            stage = "Rebuild complete",
+                            currentItemName = "",
+                            currentItemStatus = "No indexed documents",
+                            error = null
+                        )
+                        postProgress(TASK_VISUAL_GRAPH, "Graph", "No indexed documents", 0, 0, force = true)
+                        return null
+                    }
                     updateState(
                         task = TASK_VISUAL_GRAPH,
                         running = true,
                         paused = false,
                         processed = 0,
                         total = docs.size,
+                        failed = 0,
+                        bytes = 0L,
+                        bytesTotal = 0L,
                         stage = "Rebuilding",
                         currentItemName = "",
+                        currentItemStatus = "",
                         error = null
                     )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "Preparing ${docs.size} documents", 0, docs.size, force = true)
@@ -1656,9 +1713,10 @@ class IndexingForegroundService : Service() {
                     updateState(
                         task = TASK_VISUAL_GRAPH,
                         running = true,
-                        processed = 1,
-                        total = 1,
+                        processed = docs.size,
+                        total = docs.size,
                         stage = "Rebuild complete",
+                        currentItemName = "",
                         currentItemStatus = summary
                     )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", summary, docs.size, docs.size, force = true)
@@ -1679,8 +1737,21 @@ class IndexingForegroundService : Service() {
                     }
                     if (docs.isEmpty()) {
                         val summary = if (allDocs.isEmpty()) "No indexed documents" else "All ${allDocs.size} documents already enriched"
-                        updateState(task = TASK_VISUAL_GRAPH, running = true, processed = 1, total = 1, stage = "Enrichment complete", currentItemStatus = summary)
-                        postProgress(TASK_VISUAL_GRAPH, "Graph", summary, 1, 1, force = true)
+                        updateState(
+                            task = TASK_VISUAL_GRAPH,
+                            running = true,
+                            paused = false,
+                            processed = allDocs.size,
+                            total = allDocs.size,
+                            failed = 0,
+                            bytes = 0L,
+                            bytesTotal = 0L,
+                            stage = "Enrichment complete",
+                            currentItemName = "",
+                            currentItemStatus = summary,
+                            error = null
+                        )
+                        postProgress(TASK_VISUAL_GRAPH, "Graph", summary, allDocs.size, allDocs.size, force = true)
                         return null
                     }
                     updateState(
@@ -1689,12 +1760,18 @@ class IndexingForegroundService : Service() {
                         paused = false,
                         processed = 0,
                         total = docs.size,
+                        failed = 0,
+                        bytes = 0L,
+                        bytesTotal = 0L,
                         stage = "Enriching",
+                        currentItemName = "",
+                        currentItemStatus = "",
                         error = null
                     )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "Preparing ${docs.size} documents", 0, docs.size, force = true)
                     var addedTotal = 0
                     var llmHits = 0
+                    var failedCount = 0
                     for ((index, doc) in docs.withIndex()) {
                         currentCoroutineContext().ensureActive()
                         awaitResume(TASK_VISUAL_GRAPH)
@@ -1706,7 +1783,10 @@ class IndexingForegroundService : Service() {
                         )
                         addedTotal += result.triplesAdded
                         if (result.usedLlm) llmHits++
-                        extractor.markSourceEnriched(appCtx, doc.mediaUri, doc.fileFingerprint)
+                        if (result.llmFailed) failedCount++
+                        if (result.shouldMarkEnriched) {
+                            extractor.markSourceEnriched(appCtx, doc.mediaUri, doc.fileFingerprint)
+                        }
                         val processed = index + 1
                         updateState(
                             task = TASK_VISUAL_GRAPH,
@@ -1714,6 +1794,7 @@ class IndexingForegroundService : Service() {
                             paused = pauseSignalFor(TASK_VISUAL_GRAPH).value,
                             processed = processed,
                             total = docs.size,
+                            failed = failedCount,
                             stage = "Enriching",
                             currentItemName = doc.title,
                             currentItemStatus = result.message
@@ -1721,9 +1802,26 @@ class IndexingForegroundService : Service() {
                         postProgress(TASK_VISUAL_GRAPH, "Graph", "${doc.title} · ${processed}/${docs.size}", processed, docs.size)
                     }
                     com.amresalehin.emregallery.intelligence.graph.KnowledgeGraphEvents.notifyChanged()
-                    val summary = if (llmHits > 0) "Enriched ${llmHits}/${docs.size} · ${addedTotal} links"
-                        else "Local pass on ${docs.size} · ${addedTotal} links"
-                    updateState(task = TASK_VISUAL_GRAPH, running = true, processed = docs.size, total = docs.size, stage = "Enrichment complete", currentItemStatus = summary)
+                    val summary = when {
+                        llmHits > 0 && failedCount > 0 ->
+                            "Enriched ${llmHits}/${docs.size} · ${addedTotal} links · ${failedCount} AI failed"
+                        llmHits > 0 ->
+                            "Enriched ${llmHits}/${docs.size} · ${addedTotal} links"
+                        failedCount > 0 ->
+                            "AI failed on ${failedCount}/${docs.size} · ${addedTotal} local links"
+                        else ->
+                            "Local pass on ${docs.size} · ${addedTotal} links"
+                    }
+                    updateState(
+                        task = TASK_VISUAL_GRAPH,
+                        running = true,
+                        processed = docs.size,
+                        total = docs.size,
+                        failed = failedCount,
+                        stage = "Enrichment complete",
+                        currentItemName = "",
+                        currentItemStatus = summary
+                    )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", summary, docs.size, docs.size, force = true)
                     null
                 }
@@ -1735,7 +1833,12 @@ class IndexingForegroundService : Service() {
                         paused = false,
                         processed = 0,
                         total = 1,
+                        failed = 0,
+                        bytes = 0L,
+                        bytesTotal = 0L,
                         stage = "Deduplicating",
+                        currentItemName = "",
+                        currentItemStatus = "",
                         error = null
                     )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "Deduplicating entities…", 0, 1, force = true)
@@ -1755,7 +1858,15 @@ class IndexingForegroundService : Service() {
                         }
                     )
                     com.amresalehin.emregallery.intelligence.graph.KnowledgeGraphEvents.notifyChanged()
-                    updateState(task = TASK_VISUAL_GRAPH, running = true, processed = 1, total = 1, stage = "Deduplication complete", currentItemStatus = "Merged ${merged} duplicates")
+                    updateState(
+                        task = TASK_VISUAL_GRAPH,
+                        running = true,
+                        processed = 1,
+                        total = 1,
+                        stage = "Deduplication complete",
+                        currentItemName = "",
+                        currentItemStatus = "Merged ${merged} duplicates"
+                    )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "Merged ${merged} duplicates", 1, 1, force = true)
                     null
                 }
@@ -1767,7 +1878,12 @@ class IndexingForegroundService : Service() {
                         paused = false,
                         processed = 0,
                         total = 1,
+                        failed = 0,
+                        bytes = 0L,
+                        bytesTotal = 0L,
                         stage = "Removing GLiNER",
+                        currentItemName = "",
+                        currentItemStatus = "",
                         error = null
                     )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "Removing GLiNER model…", 0, 1, force = true)
@@ -1776,7 +1892,18 @@ class IndexingForegroundService : Service() {
                         com.amresalehin.emregallery.intelligence.graph.GlinerOnnxNerEngine.deleteModel(appCtx)
                     }
                     if (!removed) "Could not remove GLiNER model" else {
-                        updateState(task = TASK_VISUAL_GRAPH, running = true, processed = 1, total = 1, stage = "GLiNER removed", currentItemStatus = "GLiNER model removed")
+                        com.amresalehin.emregallery.intelligence.graph.KnowledgeGraphEvents.notifyChanged()
+                        updateState(
+                            task = TASK_VISUAL_GRAPH,
+                            running = true,
+                            processed = 1,
+                            total = 1,
+                            bytes = 0L,
+                            bytesTotal = 0L,
+                            stage = "GLiNER removed",
+                            currentItemName = "",
+                            currentItemStatus = "GLiNER model removed"
+                        )
                         postProgress(TASK_VISUAL_GRAPH, "Graph", "GLiNER model removed", 1, 1, force = true)
                         null
                     }
@@ -1789,7 +1916,12 @@ class IndexingForegroundService : Service() {
                         paused = false,
                         processed = 0,
                         total = 100,
+                        failed = 0,
+                        bytes = 0L,
+                        bytesTotal = 0L,
                         stage = "Downloading GLiNER",
+                        currentItemName = "",
+                        currentItemStatus = "",
                         error = null
                     )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "Downloading GLiNER…", 0, 100, force = true)
@@ -1820,7 +1952,16 @@ class IndexingForegroundService : Service() {
                     )
                     val error = result.exceptionOrNull()
                     if (error != null) throw error
-                    updateState(task = TASK_VISUAL_GRAPH, running = true, processed = 100, total = 100, stage = "GLiNER ready", currentItemStatus = "GLiNER NER ready for offline indexing")
+                    com.amresalehin.emregallery.intelligence.graph.KnowledgeGraphEvents.notifyChanged()
+                    updateState(
+                        task = TASK_VISUAL_GRAPH,
+                        running = true,
+                        processed = 100,
+                        total = 100,
+                        stage = "GLiNER ready",
+                        currentItemName = "",
+                        currentItemStatus = "GLiNER NER ready for offline indexing"
+                    )
                     postProgress(TASK_VISUAL_GRAPH, "Graph", "GLiNER ready", 100, 100, force = true)
                     null
                 }
@@ -1838,11 +1979,11 @@ class IndexingForegroundService : Service() {
     private suspend fun runKnowledge(rescanAll: Boolean): String? {
         val appCtx = applicationContext
         val profile = SemanticIndexingSettings.getSelectedProfile(appCtx)
-        if (!SemanticModelManager.isInstalled(appCtx, profile)) {
+        if (!SemanticModelManager.isKnowledgeModelInstalled(appCtx, profile)) {
             return "Embedding model (${profile.displayName}) is not installed."
         }
         val totalFiles = withContext(Dispatchers.IO) {
-            com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.countAllKnowledgeFiles(appCtx)
+            com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.countAllKnowledgeFiles(appCtx, forceRefresh = true)
         }
         updateState(
             task = TASK_KNOWLEDGE,
@@ -1850,6 +1991,7 @@ class IndexingForegroundService : Service() {
             paused = false,
             processed = 0,
             total = totalFiles,
+            failed = 0,
             currentItemName = "",
             error = null
         )
@@ -1863,13 +2005,14 @@ class IndexingForegroundService : Service() {
                     currentCoroutineContext().ensureActive()
                     awaitResume(TASK_KNOWLEDGE)
                 },
-                onProgress = { processed, total, currentName ->
+                onProgressWithFailures = { processed, total, failed, currentName ->
                     updateState(
                         task = TASK_KNOWLEDGE,
                         running = true,
                         paused = pauseSignalFor(TASK_KNOWLEDGE).value,
                         processed = processed,
                         total = total,
+                        failed = failed,
                         currentItemName = currentName,
                         error = null
                     )
@@ -2406,12 +2549,15 @@ class IndexingForegroundService : Service() {
         android.util.Log.w("IndexingService", "Foreground service timeout reached (type=$fgsType); stopping gracefully")
         val resumableTasks = mutableListOf<String>()
         for ((taskKey, job) in taskJobs.entries.toList()) {
+            val wasPaused = pauseSignalFor(taskKey).value
             timedOutTasks.add(taskKey)
             taskJobs.remove(taskKey, job)
             job.cancel(CancellationException(TIMEOUT_CANCEL_REASON))
             pauseSignalFor(taskKey).value = false
-            updateState(task = taskKey, running = false, paused = false, error = "Paused by Android background time limit")
-            if (taskKey in RESUMABLE_TASKS) {
+            updateState(task = taskKey, running = false, paused = false, error = if (wasPaused) null else "Paused by Android background time limit")
+            if (wasPaused) {
+                markTaskUnfinished(applicationContext, taskKey, false)
+            } else if (taskKey in RESUMABLE_TASKS) {
                 resumableTasks.add(taskKey)
             }
         }
@@ -2425,7 +2571,9 @@ class IndexingForegroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val activeResumable = synchronized(notificationLock) {
-            taskJobs.entries.filter { it.value.isActive && it.key in RESUMABLE_TASKS }.map { it.key }
+            taskJobs.entries
+                .filter { it.value.isActive && it.key in RESUMABLE_TASKS && !pauseSignalFor(it.key).value }
+                .map { it.key }
         }
         if (activeResumable.isNotEmpty()) {
             savePendingResumeTasks(applicationContext, activeResumable)
@@ -2436,14 +2584,20 @@ class IndexingForegroundService : Service() {
 
     override fun onDestroy() {
         isServiceDestroyed = true
-        val activeResumable = synchronized(notificationLock) {
+        val (activeResumable, pausedTasks) = synchronized(notificationLock) {
             val resumable = taskJobs.entries
-                .filter { it.value.isActive && it.key in RESUMABLE_TASKS }
+                .filter { it.value.isActive && it.key in RESUMABLE_TASKS && !pauseSignalFor(it.key).value }
+                .map { it.key }
+            val paused = taskJobs.entries
+                .filter { it.value.isActive && pauseSignalFor(it.key).value }
                 .map { it.key }
             taskJobs.values.forEach { it.cancel() }
             taskJobs.clear()
             releaseWakeLockLocked()
-            resumable
+            resumable to paused
+        }
+        for (pausedTask in pausedTasks) {
+            markTaskUnfinished(applicationContext, pausedTask, false)
         }
         if (activeResumable.isNotEmpty()) {
             savePendingResumeTasks(applicationContext, activeResumable)
@@ -2546,20 +2700,26 @@ class IndexingForegroundService : Service() {
         const val EXTRA_FOLDERS = "face_indexing_folders"
         const val EXTRA_TASK = "task"
 
-        private fun command(context: Context, action: String, configure: Intent.() -> Unit = {}) {
+        private fun command(context: Context, action: String, configure: Intent.() -> Unit = {}): Boolean {
             val intent = Intent(context, IndexingForegroundService::class.java).setAction(action).apply(configure)
-            if (action == ACTION_PAUSE || action == ACTION_RESUME || action == ACTION_CANCEL || action == ACTION_STATUS) {
+            return if (action == ACTION_PAUSE || action == ACTION_RESUME || action == ACTION_CANCEL || action == ACTION_STATUS) {
                 runCatching {
                     context.startService(intent)
+                    true
                 }.onFailure { err ->
                     android.util.Log.w("IndexingService", "Ignored background startService for $action: ${err.message}")
-                }
+                }.getOrDefault(false)
             } else {
                 runCatching {
                     ContextCompat.startForegroundService(context, intent)
+                    true
                 }.onFailure { err ->
                     android.util.Log.w("IndexingService", "startForegroundService failed for $action: ${err.message}", err)
-                    runCatching { context.startService(intent) }
+                }.getOrElse {
+                    runCatching {
+                        context.startService(intent)
+                        true
+                    }.getOrDefault(false)
                 }
             }
         }
@@ -2664,7 +2824,7 @@ class IndexingForegroundService : Service() {
                 putExtra(EXTRA_RETRY_FAILED_ONLY, retryFailedOnly)
             }
 
-        fun startVisualGraph(context: Context, mode: String? = null) {
+        fun startVisualGraph(context: Context, mode: String? = null): Boolean {
             val appCtx = context.applicationContext
             if (mode != null) {
                 appCtx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
@@ -2673,7 +2833,7 @@ class IndexingForegroundService : Service() {
                     .apply()
             }
             val selectedMode = getVisualGraphMode(appCtx)
-            command(appCtx, ACTION_START_VISUAL_GRAPH) {
+            return command(appCtx, ACTION_START_VISUAL_GRAPH) {
                 putExtra(EXTRA_VISUAL_GRAPH_MODE, selectedMode)
             }
         }
@@ -2712,8 +2872,43 @@ class IndexingForegroundService : Service() {
         fun resume(context: Context, task: String? = null) = command(context, ACTION_RESUME) {
             if (task != null) putExtra(EXTRA_TASK, task)
         }
-        fun cancel(context: Context, task: String? = null) = command(context, ACTION_CANCEL) {
-            if (task != null) putExtra(EXTRA_TASK, task)
+        fun cancel(context: Context, task: String? = null) {
+            val appCtx = context.applicationContext
+            if (task == null) {
+                RESUMABLE_TASKS.forEach {
+                    markAutoTask(appCtx, it, false)
+                    markTaskUnfinished(appCtx, it, false)
+                    removePendingResumeTask(appCtx, it)
+                }
+                clearVisualGraphMode(appCtx)
+                IndexingResumeWorker.cancel(appCtx)
+            } else {
+                markAutoTask(appCtx, task, false)
+                markTaskUnfinished(appCtx, task, false)
+                removePendingResumeTask(appCtx, task)
+                if (task == TASK_VISUAL_GRAPH) clearVisualGraphMode(appCtx)
+                if (getUnfinishedAndPendingTasks(appCtx).isEmpty()) {
+                    IndexingResumeWorker.cancel(appCtx)
+                }
+            }
+            val dispatched = command(context, ACTION_CANCEL) {
+                if (task != null) putExtra(EXTRA_TASK, task)
+            }
+            if (!dispatched) {
+                val keysToStop = if (task != null) listOf(task) else _taskStates.value.keys.toList()
+                _taskStates.update { current ->
+                    var next = current
+                    for (k in keysToStop) {
+                        val prev = next[k] ?: continue
+                        if (prev.running || prev.paused) {
+                            next = next + (k to prev.copy(running = false, paused = false, error = "Cancelled"))
+                        }
+                    }
+                    next
+                }
+                clearStaleRunningState(appCtx)
+                _stateVersion.update { it + 1L }
+            }
         }
 
         suspend fun cancelAndAwaitIdle(context: Context, timeoutMs: Long = 10_000L) {
@@ -2729,7 +2924,7 @@ class IndexingForegroundService : Service() {
         private const val TIMEOUT_CANCEL_REASON = "Foreground service time limit reached"
         private const val KEY_PENDING_RESUME_TASKS = "pending_timeout_resume_tasks"
         private const val KEY_UNFINISHED_TASKS = "unfinished_active_tasks"
-        private val RESUMABLE_TASKS = setOf(TASK_OCR, TASK_FACE, TASK_LOCATION, TASK_AI, TASK_SEMANTIC, TASK_SPEECH, TASK_VISUAL_GRAPH)
+        private val RESUMABLE_TASKS = setOf(TASK_OCR, TASK_FACE, TASK_LOCATION, TASK_AI, TASK_SEMANTIC, TASK_KNOWLEDGE, TASK_SPEECH, TASK_VISUAL_GRAPH, TASK_BOOKMARKS)
         private val taskPrefsLock = Any()
 
         fun markTaskUnfinished(context: Context, task: String, unfinished: Boolean) {
@@ -2799,11 +2994,21 @@ class IndexingForegroundService : Service() {
             return due.filter { canAutoRun(appCtx, it) }
         }
 
+        suspend fun canAutoRunTask(context: Context, task: String): Boolean =
+            canAutoRun(context.applicationContext, task)
+
         /** Cheap preconditions so auto catch-up never produces avoidable error states. */
         private suspend fun canAutoRun(appCtx: Context, task: String): Boolean = runCatching {
             when (task) {
                 TASK_AI -> AiPreferencesManager(appCtx).currentConfigFor(AiFeatureSlot.MEDIA_ANALYSIS).isConfigured
                 TASK_SEMANTIC -> SemanticModelManager.isInstalled(appCtx)
+                TASK_KNOWLEDGE -> SemanticModelManager.isKnowledgeModelInstalled(appCtx)
+                TASK_BOOKMARKS -> {
+                    val cfg = AiPreferencesManager(appCtx).currentConfigFor(AiFeatureSlot.BOOKMARKS)
+                    (cfg.isConfigured && cfg.enabled) ||
+                        com.amresalehin.emregallery.intelligence.ocr.vlm.LocalVlmVisionAnalyzer
+                            .installedVisionProviderProfiles(appCtx).isNotEmpty()
+                }
                 TASK_FACE -> FaceEngineRegistry.getFactory(FaceRecognitionSettings.getActiveEngine(appCtx))
                     ?.isInstalled(appCtx) == true
                 TASK_SPEECH -> {
@@ -2821,6 +3026,42 @@ class IndexingForegroundService : Service() {
                 else -> true
             }
         }.getOrDefault(false)
+
+        suspend fun startResumableTask(context: Context, task: String): Boolean {
+            val appCtx = context.applicationContext
+            val prefs = PreferencesRepository.getInstance(appCtx)
+            return when (task) {
+                TASK_OCR -> {
+                    val languages = runCatching { prefs.ocrLanguages.first().toList() }.getOrDefault(listOf("eng"))
+                    val mlKit = runCatching { prefs.mlKitLanguages.first().toList() }
+                        .getOrDefault(listOf(com.amresalehin.emregallery.intelligence.ocr.MlKitLanguage.LATIN.code))
+                    val ppOcr = runCatching { prefs.ppOcrScriptPacks.first().toList() }.getOrDefault(listOf("en"))
+                    val model = runCatching { prefs.ocrModel.first() }.getOrDefault("fast")
+                    val engine = runCatching { prefs.ocrEngine.first() }.getOrDefault("tesseract")
+                    startOcr(
+                        context = appCtx,
+                        languages = languages,
+                        rescanAll = false,
+                        modelId = model,
+                        engineId = engine,
+                        mlKitLanguages = mlKit,
+                        ppOcrPacks = ppOcr
+                    )
+                }
+                TASK_FACE -> {
+                    val engineId = FaceRecognitionSettings.getActiveEngine(appCtx)
+                    startFace(context = appCtx, rescanAll = false, engineId = engineId)
+                }
+                TASK_LOCATION -> startLocation(appCtx, rescanAll = false)
+                TASK_AI -> startAi(appCtx, rescanAll = false)
+                TASK_SEMANTIC -> startSemantic(appCtx, rescanAll = false)
+                TASK_KNOWLEDGE -> startKnowledge(appCtx, rescanAll = false)
+                TASK_SPEECH -> startSpeechTranscription(appCtx, rescanAll = false)
+                TASK_VISUAL_GRAPH -> startVisualGraph(appCtx)
+                TASK_BOOKMARKS -> startBookmarks(appCtx, rescanAll = false)
+                else -> false
+            }
+        }
 
         suspend fun resumePendingTimeoutTasksIfAny(context: Context) {
             val appCtx = context.applicationContext
@@ -2841,38 +3082,13 @@ class IndexingForegroundService : Service() {
             val pending = (immediate + autoTasksDue(appCtx)).distinct()
             if (pending.isEmpty()) return
 
-            val prefs = PreferencesRepository.getInstance(appCtx)
             val failed = mutableListOf<String>()
             for (task in pending) {
                 if (isTaskActiveInProcess(task)) continue
                 try {
-                    when (task) {
-                        TASK_OCR -> {
-                            val languages = runCatching { prefs.ocrLanguages.first().toList() }.getOrDefault(listOf("eng"))
-                            val mlKit = runCatching { prefs.mlKitLanguages.first().toList() }
-                                .getOrDefault(listOf(com.amresalehin.emregallery.intelligence.ocr.MlKitLanguage.LATIN.code))
-                            val ppOcr = runCatching { prefs.ppOcrScriptPacks.first().toList() }.getOrDefault(listOf("en"))
-                            val model = runCatching { prefs.ocrModel.first() }.getOrDefault("fast")
-                            val engine = runCatching { prefs.ocrEngine.first() }.getOrDefault("tesseract")
-                            startOcr(
-                                context = appCtx,
-                                languages = languages,
-                                rescanAll = false,
-                                modelId = model,
-                                engineId = engine,
-                                mlKitLanguages = mlKit,
-                                ppOcrPacks = ppOcr
-                            )
-                        }
-                        TASK_FACE -> {
-                            val engineId = FaceRecognitionSettings.getActiveEngine(appCtx)
-                            startFace(context = appCtx, rescanAll = false, engineId = engineId)
-                        }
-                        TASK_LOCATION -> startLocation(appCtx, rescanAll = false)
-                        TASK_AI -> startAi(appCtx, rescanAll = false)
-                        TASK_SEMANTIC -> startSemantic(appCtx, rescanAll = false)
-                        TASK_SPEECH -> startSpeechTranscription(appCtx, rescanAll = false)
-                        TASK_VISUAL_GRAPH -> startVisualGraph(appCtx)
+                    val started = startResumableTask(appCtx, task)
+                    if (!started) {
+                        failed.add(task)
                     }
                 } catch (cancelled: CancellationException) {
                     failed.add(task)
@@ -2900,6 +3116,34 @@ class IndexingForegroundService : Service() {
                     .putBoolean(KEY_PAUSED, false)
                     .apply()
             }
+        }
+
+        fun clearIdleTaskSnapshot(context: Context, task: String) {
+            if (isTaskActiveInProcess(task)) return
+            _taskStates.update { current ->
+                if (current[task]?.running == true) current else current - task
+            }
+            runCatching {
+                val sp = context.applicationContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+                val editor = sp.edit()
+                    .remove("running_$task")
+                    .remove("paused_$task")
+                    .remove("processed_$task")
+                    .remove("total_$task")
+                    .remove("failed_$task")
+                    .remove("error_$task")
+                if (_taskStates.value.values.none { it.running } && sp.getString(KEY_TASK, "") == task) {
+                    editor
+                        .putBoolean(KEY_RUNNING, false)
+                        .putBoolean(KEY_PAUSED, false)
+                        .putInt(KEY_PROCESSED, 0)
+                        .putInt(KEY_TOTAL, 0)
+                        .putInt(KEY_FAILED, 0)
+                        .remove(KEY_ERROR)
+                }
+                editor.apply()
+            }
+            _stateVersion.update { it + 1L }
         }
 
         fun status(context: Context) = command(context, ACTION_STATUS)

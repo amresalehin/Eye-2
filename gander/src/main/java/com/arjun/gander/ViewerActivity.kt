@@ -1174,8 +1174,7 @@ open class ViewerActivity : AppCompatActivity() {
                 view: WebView,
                 detail: android.webkit.RenderProcessGoneDetail
             ): Boolean {
-                val crashed = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && detail.didCrash()
-                if (webView === view) dropPage(container, crashed)
+                if (webView === view) dropPage(container, detail.didCrash())
                 return true
             }
 

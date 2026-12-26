@@ -1128,6 +1128,15 @@ fun OcrSettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val ocrActive = com.amresalehin.emregallery.IndexingForegroundService.taskStates.value[
+                            com.amresalehin.emregallery.IndexingForegroundService.TASK_OCR
+                        ]?.running == true
+                        if (ocrActive) {
+                            actionMessageIsError = true
+                            actionMessage = "Stop active OCR indexing before clearing cache."
+                            showClearCacheDialog = false
+                            return@TextButton
+                        }
                         scope.launch(Dispatchers.IO) {
                             val deleted = TesseractOcr.clearCachedResults(context)
                             withContext(Dispatchers.Main) {

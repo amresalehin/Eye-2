@@ -3,12 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val explicitAbis = project.findProperty("abiFilters")
+val requestedAbis = project.findProperty("abiFilters")
     ?.toString()
     ?.split(",")
     ?.map { it.trim() }
     ?.filter { it.isNotEmpty() }
     ?.takeIf { it.isNotEmpty() }
+    ?: listOf("arm64-v8a", "x86_64")
 
 val buildLlamaNative = project.findProperty("buildLlamaNative")
     ?.toString()
@@ -32,7 +33,7 @@ val detectedChaquopyPython = providers.exec {
     commandLine(
         "sh",
         "-c",
-        "for py in python3.11 python3.10 python3.12 python3.13 python3.14 python3.15 python3 python; do " +
+        "for py in python3.11 python3.12 python3.13 python3.10 python3.14 python3.15 python3 python; do " +
             "command -v \"\$py\" >/dev/null 2>&1 || continue; " +
             "\"\$py\" -c \"import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 15) else 1)\" >/dev/null 2>&1 || continue; " +
             "\"\$py\" -m pip --version >/dev/null 2>&1 || continue; " +
@@ -55,18 +56,6 @@ val enableChaquopy = providers.gradleProperty("enableChaquopy")
     .orNull
     ?: hasSupportedPython
 
-// Chaquopy 17.2 supports 32-bit ABIs (armeabi-v7a) on Python 3.10/3.11 and 64-bit-only on 3.12+.
-val chaquopySupports32Bit = !enableChaquopy ||
-    resolvedChaquopyPythonVersion == "3.10" ||
-    resolvedChaquopyPythonVersion == "3.11"
-
-val requestedAbis = explicitAbis
-    ?: if (chaquopySupports32Bit) {
-        listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-    } else {
-        listOf("arm64-v8a", "x86_64")
-    }
-
 if (enableChaquopy) {
     extra["chaquopyPythonVersionValue"] = resolvedChaquopyPythonVersion
     if (resolvedChaquopyBuildPython.isNotEmpty()) {
@@ -86,7 +75,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "com.amresalehin.emregallery"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
         // Epoch seconds keep local and CI builds on a monotonically increasing update path.
         // Read -PappVersionCode when provided (e.g. from CI) so Gradle's configuration cache
@@ -197,7 +186,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        isCoreLibraryDesugaringEnabled = true
     }
     buildFeatures { compose = true }
 
@@ -265,7 +253,6 @@ android {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.3")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)

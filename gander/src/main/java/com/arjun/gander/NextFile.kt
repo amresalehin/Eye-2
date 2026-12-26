@@ -61,12 +61,8 @@ internal fun neighboursOf(
 ): Neighbours? {
     if (!DocumentsContract.isTreeUri(file)) return null
     val docId = DocumentsContract.getDocumentId(file)
-    val found = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-        runCatching { DocumentsContract.findDocumentPath(resolver, file)?.path }
-            .getOrNull()?.dropLast(1)?.lastOrNull()
-    } else {
-        null
-    }
+    val found = runCatching { DocumentsContract.findDocumentPath(resolver, file)?.path }
+        .getOrNull()?.dropLast(1)?.lastOrNull()
     val folders = if (found != null) listOf(found) else listOfNotNull(openedIn, DocumentsContract.getTreeDocumentId(file)).distinct()
     return folders.firstNotNullOfOrNull { folder -> childrenOf(resolver, file, folder)?.let { neighboursIn(it, docId, sortOrder) } }
 }

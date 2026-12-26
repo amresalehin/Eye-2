@@ -70,13 +70,7 @@ class EmreApplication : Application() {
         // Restore any persisted Google Maps Timeline session in the background.
         com.amresalehin.emregallery.gallery.map.TimelineImportManager.ensureRestored(this)
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        val totalRamBytes = runCatching {
-            val memInfo = android.app.ActivityManager.MemoryInfo()
-            activityManager?.getMemoryInfo(memInfo)
-            memInfo.totalMem
-        }.getOrDefault(0L)
-        val isLowRam = (activityManager?.isLowRamDevice == true) ||
-            (totalRamBytes in 1L..(2_500L * 1024L * 1024L))
+        val isLowRam = activityManager?.isLowRamDevice ?: false
 
         // Keep a deliberately small decoded-image working set. Grid thumbnails are only
         // 420px bounded and can be re-decoded quickly from PreparedThumbnailCache on disk;
@@ -135,7 +129,7 @@ class EmreApplication : Application() {
                 }
             }
             .allowRgb565(true)
-            .allowHardware(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && !isLowRam)
+            .allowHardware(true)
             .crossfade(false)
             .respectCacheHeaders(false)
             .build()

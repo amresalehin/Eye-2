@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amresalehin.emregallery.intelligence.ocr.vlm.DeepReadModel
@@ -210,6 +211,8 @@ fun OcrIndexingCard(
     val isRunning = ocrState.isRunning && !ocrState.isPaused
     val isPaused = ocrState.isRunning && ocrState.isPaused
     val isCompleted = !ocrState.isRunning && indexingPhotoCount > 0 && ocrState.processed >= indexingPhotoCount
+    val hasOnlyFailuresLeft = !ocrState.isRunning && !isCompleted && ocrState.failedCount > 0 &&
+        (ocrState.processed + ocrState.failedCount) >= indexingPhotoCount
 
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -241,15 +244,50 @@ fun OcrIndexingCard(
 
                 Spacer(Modifier.width(16.dp))
 
-                Text(
-                    text = "OCR",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
+                val unitLabel = if (ocrState.includeVideos) "items" else "photos"
+                val ocrSubtitle = when {
+                    !countsReady && !ocrState.isRunning && indexingPhotoCount <= 0 -> "Loading…"
+                    indexingPhotoCount <= 0 -> if (ocrState.includeVideos) "No media in scope" else "No photos in scope"
+                    else -> buildString {
+                        append(numberFormat.format(ocrState.processed.coerceAtMost(indexingPhotoCount)))
+                        append(" / ")
+                        append(numberFormat.format(indexingPhotoCount))
+                        append(" ")
+                        append(unitLabel)
+                        if (ocrState.failedCount > 0) {
+                            append(" · ")
+                            append(numberFormat.format(ocrState.failedCount))
+                            append(" failed")
+                        }
+                        if (isRunning && ocrState.itemsPerMinute > 0) {
+                            append(" · ")
+                            append(numberFormat.format(ocrState.itemsPerMinute))
+                            append("/min")
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "OCR",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = ocrSubtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("ocr_status_subtitle")
+                    )
+                }
 
                 // Optional Stop button when running/paused
                 if (ocrState.isRunning) {
@@ -369,7 +407,11 @@ fun OcrIndexingCard(
                                     )
                                     Spacer(Modifier.width(5.dp))
                                     Text(
-                                        text = if (ocrState.processed > 0) "Start ($ocrPercent%)" else "Start",
+                                        text = when {
+                                            hasOnlyFailuresLeft -> "Retry ($ocrPercent%)"
+                                            ocrState.processed > 0 -> "Start ($ocrPercent%)"
+                                            else -> "Start"
+                                        },
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -748,7 +790,7 @@ fun OcrIndexingCard(
                             IndexingCardAction(
                                 label = "Re-index",
                                 leadingIcon = Icons.Outlined.Refresh,
-                                enabled = indexingPhotoCount > 0,
+                                enabled = !ocrState.isRunning && indexingPhotoCount > 0,
                                 onClick = onReindexOcr,
                                 testTag = "ocr_action_reindex"
                             )

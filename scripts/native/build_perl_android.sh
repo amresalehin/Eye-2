@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Cross-compiles minimal static libperl.a for Android ABIs using perl-cross + Android NDK.
-# Usage: bash scripts/native/build_perl_android.sh [arm64-v8a|armeabi-v7a|x86_64]
+# Usage: bash scripts/native/build_perl_android.sh [arm64-v8a|x86_64]
 
 PERL_VERSION="${PERL_VERSION:-5.40.0}"
 PERL_CROSS_VERSION="${PERL_CROSS_VERSION:-1.6}"
-ANDROID_API="${ANDROID_API:-24}"
+ANDROID_API="${ANDROID_API:-26}"
 TARGET_ABIS="${1:-${TARGET_ABIS:-arm64-v8a}}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -53,18 +53,9 @@ for ABI in "${ABI_LIST[@]}"; do
   case "$ABI" in
     arm64-v8a)
       TARGET_TRIPLE="aarch64-linux-android"
-      BYTEORDER="12345678"
-      PAGE_SIZE_LDFLAGS="-Wl,-z,max-page-size=16384"
-      ;;
-    armeabi-v7a)
-      TARGET_TRIPLE="armv7a-linux-androideabi"
-      BYTEORDER="1234"
-      PAGE_SIZE_LDFLAGS=""
       ;;
     x86_64)
       TARGET_TRIPLE="x86_64-linux-android"
-      BYTEORDER="12345678"
-      PAGE_SIZE_LDFLAGS="-Wl,-z,max-page-size=16384"
       ;;
     *)
       echo "Unsupported ABI: $ABI" >&2
@@ -95,13 +86,7 @@ for ABI in "${ABI_LIST[@]}"; do
   export OBJDUMP="${TOOLCHAIN}/bin/llvm-objdump"
   export STRIP="${TOOLCHAIN}/bin/llvm-strip"
   export CFLAGS="-O2 -fPIC -D_DEFAULT_SOURCE -D_BSD_SOURCE"
-  export LDFLAGS="$PAGE_SIZE_LDFLAGS"
-
-  EXTRA_CONF_FLAGS=()
-  if [ "$ANDROID_API" -lt 26 ]; then
-    # Bionic added nl_langinfo() in API 26; avoid referencing it on API 24-25.
-    EXTRA_CONF_FLAGS+=("-Ud_nl_langinfo")
-  fi
+  export LDFLAGS="-Wl,-z,max-page-size=16384"
 
   pushd "$BUILD_SRC" >/dev/null
   ./configure \
@@ -114,8 +99,7 @@ for ABI in "${ABI_LIST[@]}"; do
     -Dranlib="$RANLIB" \
     -Dreadelf="$READELF" \
     --with-objdump="$OBJDUMP" \
-    -Dbyteorder="$BYTEORDER" \
-    "${EXTRA_CONF_FLAGS[@]}" \
+    -Dbyteorder=12345678 \
     -Duseshrplib=false \
     -Uuseithreads \
     -Uusemultiplicity \

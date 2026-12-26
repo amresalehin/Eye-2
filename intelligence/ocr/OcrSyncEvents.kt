@@ -111,10 +111,8 @@ object OcrSyncEvents {
         return next
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun modelInventoryFlow(context: Context): StateFlow<OcrModelInventory> {
-        if (!_modelInventory.value.loaded) {
-            refreshModelInventory(context)
-        }
         return _modelInventory.asStateFlow()
     }
 

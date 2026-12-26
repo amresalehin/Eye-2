@@ -338,9 +338,7 @@ internal fun applyWebViewSettings(
         javaScriptEnabled = settings.javaScriptEnabled
         blockNetworkImage = !settings.loadImages
         textZoom = settings.textZoom.coerceIn(50, 200)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            safeBrowsingEnabled = settings.safeBrowsingEnabled
-        }
+        safeBrowsingEnabled = settings.safeBrowsingEnabled
         javaScriptCanOpenWindowsAutomatically = !settings.blockPopups
         setSupportMultipleWindows(true)
         mixedContentMode = if (settings.blockMixedContent) {

@@ -80,6 +80,9 @@ class IndexingResumeWorker(
                     IndexingForegroundService.TASK_VISUAL_GRAPH -> {
                         IndexingForegroundService.startVisualGraph(applicationContext)
                     }
+                    IndexingForegroundService.TASK_BOOKMARKS -> {
+                        IndexingForegroundService.startBookmarks(applicationContext, rescanAll = false)
+                    }
                 }
                 remaining.remove(task)
             }
@@ -124,6 +127,15 @@ class IndexingResumeWorker(
                     .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
             }.onFailure { err ->
                 Log.w(TAG, "Failed to enqueue indexing resume work", err)
+            }
+        }
+
+        fun cancel(context: Context) {
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .cancelUniqueWork(UNIQUE_WORK_NAME)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to cancel indexing resume work", err)
             }
         }
     }

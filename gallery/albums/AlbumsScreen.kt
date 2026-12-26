@@ -143,25 +143,12 @@ fun AlbumsScreen(
     // visible people summary list off-thread without scanning the full media library or personMediaIndex.
     LaunchedEffect(isVisible, selectedEngineId, restoreVersion) {
         if (!isVisible) return@LaunchedEffect
-        fun prewarmPeopleAvatars(people: List<PersonSummary>) {
-            val appCtx = context.applicationContext
-            val imageLoader = Coil.imageLoader(appCtx)
-            people.take(10).forEach { person ->
-                val uri = (person.portraitUri ?: person.sampleUri)?.takeIf { it.isNotBlank() } ?: return@forEach
-                val faceIndex = person.portraitFaceIndex ?: return@forEach
-                val engine = person.engineId.ifBlank { selectedEngineId }
-                if (!ThumbnailUtils.isFaceThumbnailInMemoryCache(appCtx, uri, faceIndex, engine)) {
-                    imageLoader.enqueue(
-                        ThumbnailUtils.buildFaceThumbnailRequest(
-                            context = appCtx,
-                            mediaUri = uri,
-                            faceIndex = faceIndex,
-                            engineId = engine,
-                            bounds = person.portraitBounds
-                        )
-                    )
-                }
-            }
+        suspend fun prewarmPeopleAvatarsAsync(people: List<PersonSummary>) {
+            com.amresalehin.emregallery.people.data.FaceThumbnailFetcher.prewarmPeopleAvatarsAsync(
+                context = context,
+                people = people,
+                fallbackEngineId = selectedEngineId
+            )
         }
         suspend fun refreshPeople() {
             val v = FaceStoreEvents.currentVersion()
@@ -169,7 +156,7 @@ fun AlbumsScreen(
                 faceStore.loadVisiblePeopleCached(engineId = selectedEngineId)
             }
             detectedPeople = resolved
-            prewarmPeopleAvatars(resolved)
+            prewarmPeopleAvatarsAsync(resolved)
             lastAppliedFaceVersion = v
         }
         val currentVersion = FaceStoreEvents.currentVersion()
@@ -178,7 +165,7 @@ fun AlbumsScreen(
             if (detectedPeople != cachedPeople) {
                 detectedPeople = cachedPeople
             }
-            prewarmPeopleAvatars(cachedPeople)
+            prewarmPeopleAvatarsAsync(cachedPeople)
             if (faceStore.isVisiblePeopleCacheFresh(selectedEngineId)) {
                 lastAppliedFaceVersion = currentVersion
             }

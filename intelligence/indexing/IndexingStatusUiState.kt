@@ -14,6 +14,8 @@ import com.amresalehin.emregallery.people.data.StageState
 data class OcrState(
     val processed: Int = 0,
     val cachedCount: Int = 0,
+    val failedCount: Int = 0,
+    val includeVideos: Boolean = true,
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
     val itemsPerMinute: Int = 0,
@@ -175,6 +177,7 @@ internal data class CachedIndexingCounts(
     val totalPhotos: Int,
     val ocrProcessed: Int,
     val ocrCached: Int,
+    val ocrFailedCount: Int = 0,
     val ocrScopedTotal: Int,
     val aiProcessed: Int,
     val aiFailedCount: Int,
@@ -216,6 +219,7 @@ object IndexingStatusCountsCache {
             totalPhotos = prefs.getInt("total_photos", 0),
             ocrProcessed = prefs.getInt("ocr_processed", 0),
             ocrCached = prefs.getInt("ocr_cached", 0),
+            ocrFailedCount = prefs.getInt("ocr_failed_count", 0),
             ocrScopedTotal = prefs.getInt("ocr_scoped_total", 0),
             aiProcessed = prefs.getInt("ai_processed", 0),
             aiFailedCount = prefs.getInt("ai_failed_count", 0),
@@ -250,6 +254,7 @@ object IndexingStatusCountsCache {
             .putInt("total_photos", snapshot.totalPhotos)
             .putInt("ocr_processed", snapshot.ocrProcessed)
             .putInt("ocr_cached", snapshot.ocrCached)
+            .putInt("ocr_failed_count", snapshot.ocrFailedCount)
             .putInt("ocr_scoped_total", snapshot.ocrScopedTotal)
             .putInt("ai_processed", snapshot.aiProcessed)
             .putInt("ai_failed_count", snapshot.aiFailedCount)

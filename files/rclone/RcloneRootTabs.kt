@@ -70,6 +70,7 @@ internal fun RcloneRemotesTab(
     activeServers: Map<String, RcloneServeInstance>,
     onAddRemote: () -> Unit,
     onImportConfig: () -> Unit,
+    onOpenGooglePhotosWeb: () -> Unit = {},
     onOpenRemote: (RcloneRemote) -> Unit,
     onRemoteDetails: (RcloneRemote) -> Unit,
     onEditRemote: (RcloneRemote) -> Unit,
@@ -144,6 +145,12 @@ internal fun RcloneRemotesTab(
                     Text("Import Config")
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onOpenGooglePhotosWeb) {
+                Icon(RcloneIcons.GooglePhotos, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Open Google Photos Web")
+            }
         }
         return
     }
@@ -157,6 +164,56 @@ internal fun RcloneRemotesTab(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (searchQuery.isBlank() || "google photos".contains(searchQuery.trim(), ignoreCase = true)) {
+                item(key = "__google_photos_web__") {
+                    Surface(
+                        onClick = onOpenGooglePhotosWeb,
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = RcloneIcons.GooglePhotos,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Google Photos Web",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Embedded web view · Browse, upload & download full library",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             items(filteredRemotes, key = { it.name }) { remote ->
                 val isServing = activeServers.containsKey(remote.name)
                 RcloneRemoteCard(

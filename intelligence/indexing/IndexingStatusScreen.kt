@@ -113,6 +113,21 @@ fun IndexingStatusScreen(
             .sortedByDescending { it.photoCount }
     }
 
+    val ocrAvailableFolders = remember(media, uiState.ocr.includeVideos) {
+        val candidates = if (uiState.ocr.includeVideos) media else media.filterNot { it.isVideo }
+        candidates
+            .groupBy { com.amresalehin.emregallery.intelligence.ocr.OcrIndexingSettings.normalizeFolderPath(it.relativePath) }
+            .map { (path, items) ->
+                FaceFolderInfo(
+                    path = path,
+                    name = path.substringAfterLast('/').ifBlank { "Internal storage" },
+                    photoCount = items.size,
+                    coverUri = items.firstOrNull()?.uri
+                )
+            }
+            .sortedByDescending { it.photoCount }
+    }
+
     // Keep indexing notification permission & channel status synchronized with system settings
     val lifecycleOwner = LocalLifecycleOwner.current
     var indexingNotificationsEnabled by remember {
@@ -124,6 +139,8 @@ fun IndexingStatusScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 indexingNotificationsEnabled = isNotificationChannelEnabled(context, AppNotifications.CHANNEL_INDEXING)
+                manualRefreshTick++
+                viewModel.refreshCounts()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -293,7 +310,7 @@ fun IndexingStatusScreen(
                     onTogglePpOcrScriptPack?.invoke(code)
                 },
                 onDeepReadModelChange = viewModel::refreshOcrCountsOnly,
-                availableFolders = availableFolders,
+                availableFolders = ocrAvailableFolders,
                 onToggleFolder = { folderPath ->
                     val isAll = uiState.ocr.isAllFolders
                     val currentSelected = uiState.ocr.selectedFolders
@@ -302,7 +319,7 @@ fun IndexingStatusScreen(
                     } else {
                         val next = if (folderPath in currentSelected) currentSelected - folderPath
                             else currentSelected + folderPath
-                        if (next.isEmpty() || next.size >= availableFolders.size) {
+                        if (next.isEmpty() || next.size >= ocrAvailableFolders.size) {
                             viewModel.setOcrIndexingFolders(allFolders = true, folders = emptySet())
                         } else {
                             viewModel.setOcrIndexingFolders(allFolders = false, folders = next)
@@ -312,14 +329,7 @@ fun IndexingStatusScreen(
                 onSelectAllFolders = {
                     viewModel.setOcrIndexingFolders(allFolders = true, folders = emptySet())
                 },
-                onClearCache = {
-                    scope.launch(Dispatchers.IO) {
-                        TesseractOcr.clearCachedResults(context)
-                        withContext(Dispatchers.Main) {
-                            viewModel.refreshOcrCountsOnly()
-                        }
-                    }
-                }
+                onClearCache = viewModel::clearOcrCache
             )
 
             // 1b. AI Vision Batch Indexing Card
@@ -477,13 +487,14 @@ fun IndexingStatusScreen(
                 cardBackground = cardBackground,
                 cardBorder = cardBorder,
                 numberFormat = numberFormat,
-                isModelInstalled = uiState.semantic.isModelInstalled,
+                isModelInstalled = null,
                 isDownloadingModel = uiState.semantic.isDownloadingModel,
                 downloadBytes = uiState.semantic.downloadBytes,
                 downloadTotalBytes = uiState.semantic.downloadTotalBytes,
                 downloadError = uiState.semantic.error,
                 onDownloadModel = viewModel::downloadSemanticModel,
-                onStopDownload = viewModel::stopSemanticIndexing
+                onStopDownload = viewModel::stopSemanticIndexing,
+                refreshTrigger = manualRefreshTick
             )
 
             // 4. Visual Knowledge Graph Indexing Card
@@ -603,6 +614,7 @@ fun IndexingStatusScreen(
 
     if (showModelRequiredDialog) {
         ModelDownloadRequiredDialog(
+            engineId = activeTargetEngineId,
             onDismiss = { showModelRequiredDialog = false },
             onDownloadModel = {
                 showModelRequiredDialog = false

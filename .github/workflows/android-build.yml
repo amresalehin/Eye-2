@@ -146,16 +146,9 @@ jobs:
           PY
 
   build-apk:
-    name: Build and Verify Optimized APK (${{ matrix.abi }})
+    name: Build and Verify Optimized APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        abi: [arm64-v8a, armeabi-v7a]
-    env:
-      TARGET_ABIS: ${{ matrix.abi }}
-      ANDROID_API: "24"
 
     steps:
       - name: Check out source
@@ -272,14 +265,14 @@ jobs:
           path: |
             third_party/perl-android
             app/src/main/assets/exiftool_bundle.zip
-          key: perl-exiftool-${{ runner.os }}-${{ matrix.abi }}-api24-${{ env.NDK_VERSION }}-5.40.0-13.69-${{ hashFiles('scripts/native/build_perl_android.sh', 'scripts/assets/bundle_exiftool_assets.sh') }}
+          key: perl-exiftool-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ env.NDK_VERSION }}-5.40.0-13.69-${{ hashFiles('scripts/native/build_perl_android.sh', 'scripts/assets/bundle_exiftool_assets.sh') }}
 
       - name: Build Android libperl & bundle Image-ExifTool
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/native/build_perl_android.sh "$TARGET_ABIS"
-          bash scripts/assets/bundle_exiftool_assets.sh "third_party/perl-android/${TARGET_ABIS}/perl-lib"
+          bash scripts/assets/bundle_exiftool_assets.sh "third_party/perl-android/arm64-v8a/perl-lib"
 
       - name: Set up Go for librclone
         uses: actions/setup-go@v5
@@ -292,7 +285,7 @@ jobs:
         with:
           path: |
             third_party/rclone-android
-          key: rclone-android-${{ runner.os }}-${{ matrix.abi }}-api24-${{ env.NDK_VERSION }}-${{ env.RCLONE_VERSION }}-${{ hashFiles('scripts/native/build_rclone_android.sh') }}
+          key: rclone-android-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ env.NDK_VERSION }}-${{ env.RCLONE_VERSION }}-${{ hashFiles('scripts/native/build_rclone_android.sh') }}
 
       - name: Build Android librclone
         shell: bash
@@ -303,7 +296,7 @@ jobs:
       - name: Set up Rust for Brave adblock-rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Cache Brave adblock-rust native library and filter lists
         uses: actions/cache@v4
@@ -313,9 +306,9 @@ jobs:
             app/src/main/assets/adblock/brave_default_lists.txt.gz
             ~/.cargo/registry
             ~/.cargo/git
-          key: brave-adblock-${{ runner.os }}-${{ matrix.abi }}-api24-${{ env.NDK_VERSION }}-${{ env.BRAVE_ADBLOCK_VERSION }}-${{ hashFiles('native/brave-adblock-jni/**', 'scripts/native/build_brave_adblock_android.sh', 'scripts/assets/bundle_brave_adblock_lists.sh') }}
+          key: brave-adblock-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ env.NDK_VERSION }}-${{ env.BRAVE_ADBLOCK_VERSION }}-${{ hashFiles('native/brave-adblock-jni/**', 'scripts/native/build_brave_adblock_android.sh', 'scripts/assets/bundle_brave_adblock_lists.sh') }}
           restore-keys: |
-            brave-adblock-${{ runner.os }}-${{ matrix.abi }}-api24-${{ env.NDK_VERSION }}-${{ env.BRAVE_ADBLOCK_VERSION }}-
+            brave-adblock-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ env.NDK_VERSION }}-${{ env.BRAVE_ADBLOCK_VERSION }}-
 
       - name: Build Brave adblock-rust JNI and bundle filter lists
         shell: bash
@@ -328,9 +321,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/.cxx
-          key: llama-cxx-${{ runner.os }}-${{ matrix.abi }}-api24-${{ env.NDK_VERSION }}-${{ env.LLAMA_CPP_COMMIT }}-${{ hashFiles('app/src/main/cpp/**') }}
+          key: llama-cxx-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ env.NDK_VERSION }}-${{ env.LLAMA_CPP_COMMIT }}-${{ hashFiles('app/src/main/cpp/**') }}
           restore-keys: |
-            llama-cxx-${{ runner.os }}-${{ matrix.abi }}-api24-${{ env.NDK_VERSION }}-${{ env.LLAMA_CPP_COMMIT }}-
+            llama-cxx-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ env.NDK_VERSION }}-${{ env.LLAMA_CPP_COMMIT }}-
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -342,9 +335,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-apk-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('app/build.gradle.kts', 'app/chaquopy.gradle') }}
+          key: pip-apk-${{ runner.os }}-${{ env.TARGET_ABIS }}-${{ hashFiles('app/build.gradle.kts') }}
           restore-keys: |
-            pip-apk-${{ runner.os }}-${{ matrix.abi }}-
+            pip-apk-${{ runner.os }}-${{ env.TARGET_ABIS }}-
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -425,19 +418,19 @@ jobs:
               mkdir -p "$(dirname "$DEST")"
               unzip -p "$APK_PATH" "$APK_ENTRY" > "$DEST"
               NATIVE_COUNT=$((NATIVE_COUNT + 1))
-              if [ "$APK_ENTRY" = "lib/${TARGET_ABIS}/libemre_llama_ocr.so" ]; then
+              if [ "$APK_ENTRY" = "lib/arm64-v8a/libemre_llama_ocr.so" ]; then
                 HAS_DEEP_READ_SO=1
               fi
-              if [ "$APK_ENTRY" = "lib/${TARGET_ABIS}/libperl_exiftool.so" ]; then
+              if [ "$APK_ENTRY" = "lib/arm64-v8a/libperl_exiftool.so" ]; then
                 HAS_EXIFTOOL_SO=1
               fi
-              if [ "$APK_ENTRY" = "lib/${TARGET_ABIS}/libemre_rclone.so" ]; then
+              if [ "$APK_ENTRY" = "lib/arm64-v8a/libemre_rclone.so" ]; then
                 HAS_RCLONE_SO=1
               fi
-              if [ "$APK_ENTRY" = "lib/${TARGET_ABIS}/librclone.so" ]; then
+              if [ "$APK_ENTRY" = "lib/arm64-v8a/librclone.so" ]; then
                 HAS_RCLONE_GO_SO=1
               fi
-              if [ "$APK_ENTRY" = "lib/${TARGET_ABIS}/libemre_adblock.so" ]; then
+              if [ "$APK_ENTRY" = "lib/arm64-v8a/libemre_adblock.so" ]; then
                 HAS_BRAVE_ADBLOCK_SO=1
               fi
               if "$LLVM_READELF" --sections --wide "$DEST" | grep -Eq '[.](z?debug)_[[:alnum:]_]+'; then
@@ -452,19 +445,19 @@ jobs:
               exit 1
             fi
             if [ "$HAS_DEEP_READ_SO" -ne 1 ]; then
-              echo "$APK_LABEL is missing lib/${TARGET_ABIS}/libemre_llama_ocr.so (Deep Read runtime)"
+              echo "$APK_LABEL is missing lib/arm64-v8a/libemre_llama_ocr.so (Deep Read runtime)"
               exit 1
             fi
             if [ "$HAS_EXIFTOOL_SO" -ne 1 ]; then
-              echo "$APK_LABEL is missing lib/${TARGET_ABIS}/libperl_exiftool.so (Phil Harvey ExifTool runtime)"
+              echo "$APK_LABEL is missing lib/arm64-v8a/libperl_exiftool.so (Phil Harvey ExifTool runtime)"
               exit 1
             fi
             if [ "$HAS_RCLONE_SO" -ne 1 ] || [ "$HAS_RCLONE_GO_SO" -ne 1 ]; then
-              echo "$APK_LABEL is missing lib/${TARGET_ABIS}/librclone.so or libemre_rclone.so (bundled Rclone runtime)"
+              echo "$APK_LABEL is missing lib/arm64-v8a/librclone.so or libemre_rclone.so (bundled Rclone runtime)"
               exit 1
             fi
             if [ "$HAS_BRAVE_ADBLOCK_SO" -ne 1 ]; then
-              echo "$APK_LABEL is missing lib/${TARGET_ABIS}/libemre_adblock.so (bundled Brave adblock-rust runtime)"
+              echo "$APK_LABEL is missing lib/arm64-v8a/libemre_adblock.so (bundled Brave adblock-rust runtime)"
               exit 1
             fi
             echo "$APK_LABEL: verified $NATIVE_COUNT native libraries (including libemre_llama_ocr.so, libperl_exiftool.so, libemre_rclone.so & libemre_adblock.so) with no debug sections."
@@ -509,19 +502,11 @@ jobs:
             echo "Debug APK signature is valid."
           fi
 
-      - name: Stage ABI-named Optimized APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          OPTIMIZED_APK=$(find app/build/outputs/apk/optimized -maxdepth 1 -name '*.apk' -print -quit)
-          mkdir -p dist-apks
-          cp -f "$OPTIMIZED_APK" "dist-apks/emre-${TARGET_ABIS}-optimized.apk"
-
       - name: Upload Optimized APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: emre-apks-${{ matrix.abi }}-${{ github.sha }}
-          path: dist-apks/emre-${{ matrix.abi }}-optimized.apk
+          name: emre-apks-${{ github.sha }}
+          path: app/build/outputs/apk/optimized/*.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 90
@@ -530,7 +515,7 @@ jobs:
         if: inputs.include_debug_apk == true
         uses: actions/upload-artifact@v4
         with:
-          name: emre-debug-apk-${{ matrix.abi }}-${{ github.sha }}
+          name: emre-debug-apk-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
           compression-level: 0
           if-no-files-found: warn
@@ -544,11 +529,10 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Download verified Optimized APKs
+      - name: Download verified Optimized APK
         uses: actions/download-artifact@v4
         with:
-          pattern: emre-apks-*-${{ github.sha }}
-          merge-multiple: true
+          name: emre-apks-${{ github.sha }}
           path: release-apks
 
       - name: Publish permanent APK release
@@ -559,9 +543,9 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mapfile -t OPTIMIZED_APKS < <(find release-apks -type f -name '*.apk' | sort)
-          if [ "${#OPTIMIZED_APKS[@]}" -eq 0 ]; then
-            echo "No R8 optimized APKs found"
+          OPTIMIZED_APK=$(find release-apks -type f -name '*.apk' -print -quit)
+          if [ -z "$OPTIMIZED_APK" ] || [ ! -f "$OPTIMIZED_APK" ]; then
+            echo "No R8 optimized APK found"
             exit 1
           fi
 
@@ -569,20 +553,20 @@ jobs:
           SAFE_BRANCH=$(echo "$GITHUB_REF_NAME" | tr '/ ' '--')
           TAG="build-${SAFE_BRANCH}-${SHORT_SHA}"
           RELEASE_TITLE="Emre - ${GITHUB_REF_NAME} - ${SHORT_SHA}"
-          RELEASE_NOTES="Automated Android 7.0+ (API 24+) build with unit tests and verified R8-optimized APKs for 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) devices.
+          RELEASE_NOTES="Automated Android build with unit tests and a verified R8-optimized APK.
 
           Branch: ${GITHUB_REF_NAME}
           Commit: ${GITHUB_SHA}
           Workflow: Android Build"
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; replacing the R8-optimized APK assets."
-            gh release upload "$TAG" "${OPTIMIZED_APKS[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            echo "Release $TAG already exists; replacing the R8-optimized APK asset."
+            gh release upload "$TAG" "$OPTIMIZED_APK" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "${OPTIMIZED_APKS[@]}" \
+            gh release create "$TAG" "$OPTIMIZED_APK" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_TITLE" \
               --notes "$RELEASE_NOTES"
           fi
 
-          echo "Published verified R8-optimized APKs (${#OPTIMIZED_APKS[@]}): $TAG"
+          echo "Published verified R8-optimized APK: $TAG"

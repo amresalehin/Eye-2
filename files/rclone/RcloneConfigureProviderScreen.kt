@@ -78,6 +78,7 @@ internal fun RcloneConfigureProviderScreen(
     isVisible: Boolean = true,
     onBack: () -> Unit,
     onImportConfig: () -> Unit,
+    onOpenGooglePhotosWeb: (() -> Unit)? = null,
     onMessage: (String) -> Unit,
     onCompleted: (remoteName: String) -> Unit
 ) {
@@ -450,6 +451,51 @@ internal fun RcloneConfigureProviderScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (activeStep == null && preset.type == "googlephotos" && onOpenGooglePhotosWeb != null) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = RcloneIcons.GooglePhotos,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Use Google Photos Web instead",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "Google removed legacy rclone read scopes for existing photos. Open Google Photos in Emre's embedded web view to browse, upload, and download your full library.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onOpenGooglePhotosWeb,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                                    contentColor = MaterialTheme.colorScheme.inverseOnSurface
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Open Google Photos Web")
+                            }
+                        }
+                    }
+                }
                 when {
                     activeStep == null -> {
                         RcloneConfigureFormContent(

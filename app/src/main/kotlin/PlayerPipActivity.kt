@@ -2,7 +2,6 @@ package com.amresalehin.emregallery
 
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
-import androidx.annotation.RequiresApi
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -182,7 +181,6 @@ class PlayerPipActivity : FragmentActivity() {
             )
 
     private fun enterPipNow(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val payload = activePayload ?: return false
         if (!supportsPictureInPicture() || isFinishing || isDestroyed || isInPipMode) return false
         if (!canManuallyEnterPip(payload.state)) return false
@@ -193,7 +191,6 @@ class PlayerPipActivity : FragmentActivity() {
         }.getOrDefault(false)
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     private fun buildRemoteAction(controlType: Int, iconRes: Int, title: String): RemoteAction {
         val actionIntent = Intent(ACTION_PIP_CONTROL)
             .setPackage(packageName)
@@ -212,7 +209,6 @@ class PlayerPipActivity : FragmentActivity() {
         )
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     private fun buildPictureInPictureParams(payload: PipPlaybackSession.Payload): PictureInPictureParams {
         val state = payload.state
         val geometry = resolvePictureInPictureVideoGeometry(

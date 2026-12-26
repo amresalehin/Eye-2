@@ -639,7 +639,7 @@ private fun createBrowserWebViewClient(
 
         Log.e(
             BROWSER_LOG_TAG,
-            "WebView renderer exited (didCrash=${if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) detail?.didCrash() else null}, url=$crashedUrl)"
+            "WebView renderer exited (didCrash=${detail?.didCrash()}, url=$crashedUrl)"
         )
         // Preserve the most recent scroll position even when the
         // renderer dies between successful page-finish snapshots.

@@ -434,6 +434,13 @@ object TesseractOcr {
         runCatching {
             OcrSearchIndex.get(context).clear()
         }
+        runCatching {
+            com.amresalehin.emregallery.intelligence.indexing.IndexingStatusCountsCache.clear(context)
+            com.amresalehin.emregallery.IndexingForegroundService.clearIdleTaskSnapshot(
+                context,
+                com.amresalehin.emregallery.IndexingForegroundService.TASK_OCR
+            )
+        }
         OcrSyncEvents.notifyBulkDataChanged()
         return deletedMediaCount + legacyFileCount
     }

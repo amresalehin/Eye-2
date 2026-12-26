@@ -69,6 +69,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             ocr = OcrState(
                 processed = cached?.ocrProcessed ?: 0,
                 cachedCount = cached?.ocrCached ?: 0,
+                failedCount = cached?.ocrFailedCount ?: 0,
+                includeVideos = OcrIndexingSettings.isVideoOcrEnabled(appContext),
                 isAllFolders = OcrIndexingSettings.isIndexAllFolders(appContext),
                 selectedFolders = OcrIndexingSettings.getSelectedFolders(appContext),
                 scopedTotalPhotos = cached?.ocrScopedTotal ?: 0
@@ -277,6 +279,13 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             }
         }
         viewModelScope.launch {
+            com.amresalehin.emregallery.intelligence.ask.AiStoreEvents.updates.collect {
+                if (!_uiState.value.ai.isRunning) {
+                    refreshCounts()
+                }
+            }
+        }
+        viewModelScope.launch {
             var first = true
             com.amresalehin.emregallery.core.storage.StorageSyncEvents.modelInventoryVersion.collect {
                 if (first) {
@@ -322,42 +331,44 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                     ppOcrScriptPacks = ppOcrScriptPacks,
                     isRunning = ocrSnap?.running ?: state.ocr.isRunning,
                     isPaused = if (ocrSnap?.running == true) ocrSnap.paused else false,
-                    processed = if (ocrSnap != null && ocrSnap.total > 0) ocrSnap.processed else state.ocr.processed,
-                    error = ocrSnap?.error
+                    processed = if (ocrSnap?.running == true && ocrSnap.total > 0) ocrSnap.processed else state.ocr.processed,
+                    failedCount = if (ocrSnap?.running == true) ocrSnap.failed else state.ocr.failedCount,
+                    scopedTotalPhotos = if (ocrSnap?.running == true && ocrSnap.total > 0) ocrSnap.total else state.ocr.scopedTotalPhotos,
+                    error = ocrSnap?.error?.takeIf { it != "Cancelled" }
                 ),
                 ai = state.ai.copy(
                     isRunning = aiSnap?.running ?: state.ai.isRunning,
                     isPaused = if (aiSnap?.running == true) aiSnap.paused else false,
-                    processed = if (aiSnap != null && aiSnap.total > 0) aiSnap.processed else state.ai.processed
+                    processed = if (aiSnap?.running == true && aiSnap.total > 0) aiSnap.processed else state.ai.processed
                 ),
                 semantic = state.semantic.copy(
                     isRunning = semanticSnap?.running ?: state.semantic.isRunning,
                     isPaused = if (semanticSnap?.running == true) semanticSnap.paused else false,
                     isDownloadingModel = semanticModelSnap?.running ?: state.semantic.isDownloadingModel,
-                    processed = if (semanticSnap != null && semanticSnap.total > 0) semanticSnap.processed else state.semantic.processed
+                    processed = if (semanticSnap?.running == true && semanticSnap.total > 0) semanticSnap.processed else state.semantic.processed
                 ),
                 faceFinding = if (faceSnap != null && faceSnap.engineId != YoloFaceConstants.ENGINE_ID) {
                     state.faceFinding.copy(
                         isRunning = faceSnap.running,
                         isPaused = if (faceSnap.running) faceSnap.paused else false,
-                        processed = if (faceSnap.total > 0) faceSnap.processed else state.faceFinding.processed,
-                        scopedTotalPhotos = if (faceSnap.total > 0) faceSnap.total else state.faceFinding.scopedTotalPhotos
+                        processed = if (faceSnap.running && faceSnap.total > 0) faceSnap.processed else state.faceFinding.processed,
+                        scopedTotalPhotos = if (faceSnap.running && faceSnap.total > 0) faceSnap.total else state.faceFinding.scopedTotalPhotos
                     )
                 } else state.faceFinding,
                 yoloFaceFinding = if (faceSnap != null && faceSnap.engineId == YoloFaceConstants.ENGINE_ID) {
                     state.yoloFaceFinding.copy(
                         isRunning = faceSnap.running,
                         isPaused = if (faceSnap.running) faceSnap.paused else false,
-                        processed = if (faceSnap.total > 0) faceSnap.processed else state.yoloFaceFinding.processed,
-                        scopedTotalPhotos = if (faceSnap.total > 0) faceSnap.total else state.yoloFaceFinding.scopedTotalPhotos
+                        processed = if (faceSnap.running && faceSnap.total > 0) faceSnap.processed else state.yoloFaceFinding.processed,
+                        scopedTotalPhotos = if (faceSnap.running && faceSnap.total > 0) faceSnap.total else state.yoloFaceFinding.scopedTotalPhotos
                     )
                 } else state.yoloFaceFinding,
                 location = if (locSnap != null) {
                     state.location.copy(
                         isRunning = locSnap.running,
                         isPaused = if (locSnap.running) locSnap.paused else false,
-                        processed = if (locSnap.total > 0) locSnap.processed else state.location.processed,
-                        locatedCount = if (locSnap.located >= 0) locSnap.located else state.location.locatedCount
+                        processed = if (locSnap.running && locSnap.total > 0) locSnap.processed else state.location.processed,
+                        locatedCount = if (locSnap.running && locSnap.located >= 0) locSnap.located else state.location.locatedCount
                     )
                 } else state.location,
                 modelDownload = if (modelSnap != null && modelSnap.engineId != YoloFaceConstants.ENGINE_ID) {
@@ -405,7 +416,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
 
         val ocrAllFolders = OcrIndexingSettings.isIndexAllFolders(context)
         val ocrSelectedFolders = OcrIndexingSettings.getSelectedFolders(context)
-        val ocrCandidateMedia = if (OcrIndexingSettings.isVideoOcrEnabled(context)) {
+        val ocrIncludeVideos = OcrIndexingSettings.isVideoOcrEnabled(context)
+        val ocrCandidateMedia = if (ocrIncludeVideos) {
             visibleMedia.ifEmpty { photos }
         } else {
             photos
@@ -423,6 +435,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                     engine = ocrEngine,
                     mlKitLanguages = mlKitLanguages,
                     ppOcrScriptPacks = ppOcrScriptPacks,
+                    includeVideos = ocrIncludeVideos,
                     isAllFolders = ocrAllFolders,
                     selectedFolders = ocrSelectedFolders,
                     scopedTotalPhotos = scopedOcrPhotos.size
@@ -434,6 +447,10 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                     selectedProfile = semanticProfile
                 )
             )
+        }
+        if (visibleMedia.isEmpty() && currentAllMedia.isEmpty()) {
+            // Avoid overwriting cached counts with zeros before media finishes loading.
+            return
         }
         if (mediaUnchanged) {
             refreshOcrCountsOnly()
@@ -452,13 +469,14 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             val photos = currentPhotos
             val ocrAllFolders = OcrIndexingSettings.isIndexAllFolders(context)
             val ocrSelectedFolders = OcrIndexingSettings.getSelectedFolders(context)
-            val ocrCandidateMedia = if (OcrIndexingSettings.isVideoOcrEnabled(context)) {
+            val ocrIncludeVideos = OcrIndexingSettings.isVideoOcrEnabled(context)
+            val ocrCandidateMedia = if (ocrIncludeVideos) {
                 currentAllMedia.ifEmpty { photos }
             } else {
                 photos
             }
             val ocrPhotos = OcrIndexingSettings.filterMediaForOcrIndexing(context, ocrCandidateMedia) { it.relativePath }
-            val (processedForSelection, cachedTotal) = withContext(Dispatchers.IO) {
+            val (processedForSelection, cachedTotal, failedForSelection) = withContext(Dispatchers.IO) {
                 val partition = com.amresalehin.emregallery.intelligence.ocr.OcrBackgroundWorker.resolvePartition(
                     engineId = currentOcrEngine,
                     tesseractModelId = currentOcrModel,
@@ -479,13 +497,20 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                         )
                     }
                 }
-                processed to TesseractOcr.cachedResultCount(context)
+                val failedSet = runCatching {
+                    com.amresalehin.emregallery.intelligence.ocr.OcrResultStore.get(context)
+                        .failedMediaUrisForSelection(partition.engineId, partition.modelId, partition.codes)
+                }.getOrDefault(emptySet())
+                val failed = ocrPhotos.count { it.uri in failedSet && (selectionSet == null || it.uri !in selectionSet) }
+                Triple(processed, TesseractOcr.cachedResultCount(context), failed)
             }
             _uiState.update { state ->
                 state.copy(
                     ocr = state.ocr.copy(
                         processed = if (state.ocr.isRunning) state.ocr.processed else processedForSelection,
                         cachedCount = cachedTotal,
+                        failedCount = if (state.ocr.isRunning) state.ocr.failedCount else failedForSelection,
+                        includeVideos = ocrIncludeVideos,
                         isAllFolders = ocrAllFolders,
                         selectedFolders = ocrSelectedFolders,
                         scopedTotalPhotos = ocrPhotos.size
@@ -571,7 +596,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             val photos = currentPhotos
             val ocrIsAllFolders = OcrIndexingSettings.isIndexAllFolders(context)
             val ocrSelectedFolders = OcrIndexingSettings.getSelectedFolders(context)
-            val ocrCandidateMedia = if (OcrIndexingSettings.isVideoOcrEnabled(context)) {
+            val ocrIncludeVideos = OcrIndexingSettings.isVideoOcrEnabled(context)
+            val ocrCandidateMedia = if (ocrIncludeVideos) {
                 currentAllMedia.ifEmpty { photos }
             } else {
                 photos
@@ -621,7 +647,14 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                                 )
                             }
                         }
-                        processedForSelection to TesseractOcr.cachedResultCount(context)
+                        val failedSet = runCatching {
+                            com.amresalehin.emregallery.intelligence.ocr.OcrResultStore.get(context)
+                                .failedMediaUrisForSelection(partition.engineId, partition.modelId, partition.codes)
+                        }.getOrDefault(emptySet())
+                        val failedForSelection = ocrPhotos.count {
+                            it.uri in failedSet && (selectionSet == null || it.uri !in selectionSet)
+                        }
+                        Triple(processedForSelection, TesseractOcr.cachedResultCount(context), failedForSelection)
                     }
                     val buffaloDeferred = async {
                         faceStore.getEngineIndexingSnapshot(facePhotoUris, BuffaloLFaceEngine.ENGINE_ID) to
@@ -663,7 +696,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                         Triple(count, isInstalled, failedCount)
                     }
 
-                    val (oCount, oFiles) = ocrDeferred.await()
+                    val (oCount, oFiles, oFailed) = ocrDeferred.await()
                     val (buffaloSnap, bSummaries) = buffaloDeferred.await()
                     val (yoloSnap, eSummaries) = yoloDeferred.await()
                     val (lProcessed, lLocated) = locDeferred.await()
@@ -671,7 +704,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                     val (semanticProcessed, semanticInstalled, semanticFailed) = semanticDeferred.await()
 
                     FullCountsResult(
-                        oCount, oFiles,
+                        oCount, oFiles, oFailed,
                         buffaloSnap.indexedCount, buffaloSnap.mediaWithFacesCount, buffaloSnap.totalFacesCount,
                         buffaloSnap.failedCount, bSummaries, buffaloSnap.failedMedia,
                         yoloSnap.indexedCount, yoloSnap.mediaWithFacesCount, yoloSnap.totalFacesCount,
@@ -695,6 +728,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                     ocr = state.ocr.copy(
                         processed = if (state.ocr.isRunning) state.ocr.processed else result.ocrProcessed.coerceIn(0, ocrPhotos.size),
                         cachedCount = result.ocrCached,
+                        failedCount = if (state.ocr.isRunning) state.ocr.failedCount else result.ocrFailedCount,
+                        includeVideos = ocrIncludeVideos,
                         isAllFolders = ocrIsAllFolders,
                         selectedFolders = ocrSelectedFolders,
                         scopedTotalPhotos = ocrPhotos.size
@@ -754,12 +789,13 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
 
             val totalPhotos = photos.size
             val scopedFaceTotal = facePhotos.size
-            IndexingStatusCountsCache.save(
+            if (totalPhotos > 0 || currentAllMedia.isNotEmpty() || userInitiated) IndexingStatusCountsCache.save(
                 context,
                 CachedIndexingCounts(
                     totalPhotos = totalPhotos,
                     ocrProcessed = result.ocrProcessed.coerceIn(0, ocrPhotos.size),
                     ocrCached = result.ocrCached,
+                    ocrFailedCount = result.ocrFailedCount,
                     ocrScopedTotal = ocrPhotos.size,
                     aiProcessed = result.aiProcessed.coerceIn(0, aiPhotos.size),
                     aiFailedCount = result.aiFailedCount,
@@ -803,6 +839,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
     private data class FullCountsResult(
         val ocrProcessed: Int,
         val ocrCached: Int,
+        val ocrFailedCount: Int,
         val buffaloProcessed: Int,
         val buffaloWithFaces: Int,
         val buffaloDetected: Int,
@@ -843,6 +880,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
         } else {
             _uiState.update { it.copy(faceFinding = it.faceFinding.copy(isRunning = true, isPaused = false, error = null)) }
         }
+        optimisticGuardUntilByTask[IndexingForegroundService.TASK_FACE] = System.currentTimeMillis() + 1_500L
         IndexingForegroundService.retryFailedFaces(context, engineId)
     }
 
@@ -887,9 +925,11 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                             newOcr = newOcr.copy(
                                 isRunning = snap.running,
                                 isPaused = if (snap.running) snap.paused else false,
-                                processed = if (snap.total > 0) snap.processed else newOcr.processed,
+                                processed = if (snap.running && snap.total > 0) snap.processed else newOcr.processed,
+                                failedCount = if (snap.running) snap.failed else newOcr.failedCount,
+                                scopedTotalPhotos = if (snap.running && snap.total > 0) snap.total else newOcr.scopedTotalPhotos,
                                 itemsPerMinute = ipm,
-                                error = snap.error
+                                error = snap.error?.takeIf { it != "Cancelled" }
                             )
                         }
                         if (prevRunningByTask[IndexingForegroundService.TASK_OCR] == true && !snap.running) anyFinished = true
@@ -902,10 +942,10 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                             newAi = newAi.copy(
                                 isRunning = snap.running,
                                 isPaused = if (snap.running) snap.paused else false,
-                                processed = if (snap.total > 0) snap.processed else newAi.processed,
-                                failedCount = if (snap.failed >= 0) snap.failed else newAi.failedCount,
+                                processed = if (snap.running && snap.total > 0) snap.processed else newAi.processed,
+                                failedCount = if (snap.running && snap.failed >= 0) snap.failed else newAi.failedCount,
                                 currentItemName = if (snap.running) snap.currentItemName else "",
-                                error = snap.error,
+                                error = snap.error?.takeIf { it != "Cancelled" },
                                 itemsPerMinute = ipm
                             )
                         }
@@ -923,40 +963,40 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                                 newYoloFace = newYoloFace.copy(
                                     isRunning = snap.running,
                                     isPaused = if (snap.running) snap.paused else false,
-                                    processed = if (snap.total > 0) snap.processed else newYoloFace.processed,
-                                    scopedTotalPhotos = if (snap.total > 0) snap.total else newYoloFace.scopedTotalPhotos,
-                                    successfulCount = if (snap.photosWithFaces >= 0) snap.photosWithFaces else newYoloFace.successfulCount,
-                                    totalDetected = if (snap.faces >= 0) snap.faces else newYoloFace.totalDetected,
-                                    failedCount = if (snap.failed >= 0) snap.failed else newYoloFace.failedCount,
-                                    error = snap.error,
+                                    processed = if (snap.running && snap.total > 0) snap.processed else newYoloFace.processed,
+                                    scopedTotalPhotos = if (snap.running && snap.total > 0) snap.total else newYoloFace.scopedTotalPhotos,
+                                    successfulCount = if (snap.running && snap.photosWithFaces >= 0) snap.photosWithFaces else newYoloFace.successfulCount,
+                                    totalDetected = if (snap.running && snap.faces >= 0) snap.faces else newYoloFace.totalDetected,
+                                    failedCount = if (snap.running && snap.failed >= 0) snap.failed else newYoloFace.failedCount,
+                                    error = snap.error?.takeIf { it != "Cancelled" },
                                     itemsPerMinute = ipm,
                                     currentItemName = if (snap.running) snap.currentItemName else "",
-                                    currentItemStatus = snap.currentItemStatus,
-                                    groupingStatus = snap.groupingStatus,
+                                    currentItemStatus = if (snap.running) snap.currentItemStatus else "",
+                                    groupingStatus = if (snap.running) snap.groupingStatus else newYoloFace.groupingStatus,
                                     activeEngineId = snap.engineId,
-                                    detectionStage = detStage,
-                                    embeddingStage = embStage,
-                                    clusteringStage = cluStage
+                                    detectionStage = if (snap.running) detStage else newYoloFace.detectionStage,
+                                    embeddingStage = if (snap.running) embStage else newYoloFace.embeddingStage,
+                                    clusteringStage = if (snap.running) cluStage else newYoloFace.clusteringStage
                                 )
                             } else {
                                 val ipm = if (snap.running && !snap.paused) calculateRate(snap.processed - faceStartProcessed, faceStartTimeMillis) else 0
                                 newFace = newFace.copy(
                                     isRunning = snap.running,
                                     isPaused = if (snap.running) snap.paused else false,
-                                    processed = if (snap.total > 0) snap.processed else newFace.processed,
-                                    scopedTotalPhotos = if (snap.total > 0) snap.total else newFace.scopedTotalPhotos,
-                                    successfulCount = if (snap.photosWithFaces >= 0) snap.photosWithFaces else newFace.successfulCount,
-                                    totalDetected = if (snap.faces >= 0) snap.faces else newFace.totalDetected,
-                                    failedCount = if (snap.failed >= 0) snap.failed else newFace.failedCount,
-                                    error = snap.error,
+                                    processed = if (snap.running && snap.total > 0) snap.processed else newFace.processed,
+                                    scopedTotalPhotos = if (snap.running && snap.total > 0) snap.total else newFace.scopedTotalPhotos,
+                                    successfulCount = if (snap.running && snap.photosWithFaces >= 0) snap.photosWithFaces else newFace.successfulCount,
+                                    totalDetected = if (snap.running && snap.faces >= 0) snap.faces else newFace.totalDetected,
+                                    failedCount = if (snap.running && snap.failed >= 0) snap.failed else newFace.failedCount,
+                                    error = snap.error?.takeIf { it != "Cancelled" },
                                     itemsPerMinute = ipm,
                                     currentItemName = if (snap.running) snap.currentItemName else "",
-                                    currentItemStatus = snap.currentItemStatus,
-                                    groupingStatus = snap.groupingStatus,
+                                    currentItemStatus = if (snap.running) snap.currentItemStatus else "",
+                                    groupingStatus = if (snap.running) snap.groupingStatus else newFace.groupingStatus,
                                     activeEngineId = snap.engineId,
-                                    detectionStage = detStage,
-                                    embeddingStage = embStage,
-                                    clusteringStage = cluStage
+                                    detectionStage = if (snap.running) detStage else newFace.detectionStage,
+                                    embeddingStage = if (snap.running) embStage else newFace.embeddingStage,
+                                    clusteringStage = if (snap.running) cluStage else newFace.clusteringStage
                                 )
                             }
                         }
@@ -1000,8 +1040,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                             newLocation = newLocation.copy(
                                 isRunning = snap.running,
                                 isPaused = if (snap.running) snap.paused else false,
-                                processed = if (snap.total > 0) snap.processed else newLocation.processed,
-                                locatedCount = if (snap.located >= 0) snap.located else newLocation.locatedCount,
+                                processed = if (snap.running && snap.total > 0) snap.processed else newLocation.processed,
+                                locatedCount = if (snap.running && snap.located >= 0) snap.located else newLocation.locatedCount,
                                 itemsPerMinute = ipm
                             )
                         }
@@ -1014,9 +1054,9 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                             newSemantic = newSemantic.copy(
                                 isRunning = snap.running,
                                 isPaused = if (snap.running) snap.paused else false,
-                                processed = if (snap.total > 0) snap.processed else newSemantic.processed,
+                                processed = if (snap.running && snap.total > 0) snap.processed else newSemantic.processed,
                                 currentItemName = if (snap.running) snap.currentItemName else "",
-                                error = snap.error
+                                error = snap.error?.takeIf { it != "Cancelled" }
                             )
                         }
                         if (prevRunningByTask[IndexingForegroundService.TASK_SEMANTIC] == true && !snap.running) anyFinished = true
@@ -1103,27 +1143,14 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             val modelVersion = if (engineId == YoloFaceConstants.ENGINE_ID) YoloFaceConstants.MODEL_VERSION else BuffaloLFaceEngine.MODEL_VERSION
             val strategyVersion = if (engineId == YoloFaceConstants.ENGINE_ID) FaceClustering.STRATEGY_VERSION else MANUAL_CLUSTERING_STRATEGY_VERSION.toString()
             viewModelScope.launch {
-                try {
-                    val groupingRequired = withContext(Dispatchers.IO) {
-                        faceStore.isGroupingRequired(engineId, modelVersion, strategyVersion)
-                    }
-                    if (groupingRequired) {
-                        val dist = if (engineId == YoloFaceConstants.ENGINE_ID) _uiState.value.yoloClustering.clusterDistance else _uiState.value.clustering.clusterDistance
-                        runFaceClustering(dist, engineId, force = true)
-                    } else {
-                        clearAndRescanFaces(onNeedsModelDownload = { onNeedsModelDownload(true) }, engineId = engineId)
-                    }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (e: Throwable) {
-                    val msg = e.localizedMessage ?: e.javaClass.simpleName
-                    _uiState.update { cur ->
-                        if (engineId == YoloFaceConstants.ENGINE_ID) {
-                            cur.copy(yoloFaceFinding = cur.yoloFaceFinding.copy(isRunning = false, error = msg))
-                        } else {
-                            cur.copy(faceFinding = cur.faceFinding.copy(isRunning = false, error = msg))
-                        }
-                    }
+                val groupingRequired = withContext(Dispatchers.IO) {
+                    faceStore.isGroupingRequired(engineId, modelVersion, strategyVersion)
+                }
+                if (groupingRequired) {
+                    val dist = if (engineId == YoloFaceConstants.ENGINE_ID) _uiState.value.yoloClustering.clusterDistance else _uiState.value.clustering.clusterDistance
+                    runFaceClustering(dist, engineId, force = true)
+                } else {
+                    clearAndRescanFaces(onNeedsModelDownload = { onNeedsModelDownload(true) }, engineId = engineId)
                 }
             }
             return
@@ -1329,15 +1356,22 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                         )
                     }
 
-                    faceStore.markGroupingPending(engineId, modelVersion, strategyVersion)
-                    val peopleCount = if (engineId == YoloFaceConstants.ENGINE_ID) {
-                        faceStore.reclusterAll(threshold.toDouble(), engineId)
-                    } else {
-                        faceStore.reclusterAll(threshold.toDouble(), engineId)
+                    val availableFaces = faceStore.indexedFaceCount(engineId)
+                    if (availableFaces <= 0) {
+                        return@withContext ClusteringResult(
+                            grouped = false,
+                            peopleCount = 0,
+                            faceCount = 0,
+                            unassignedCount = 0,
+                            summaries = emptyList()
+                        )
                     }
+                    faceStore.markGroupingPending(engineId, modelVersion, strategyVersion)
+                    val peopleCount = faceStore.reclusterAll(threshold.toDouble(), engineId)
                     faceStore.ensurePersonCovers(engineId)
                     val finalCount = faceStore.faceEmbeddingCount(engineId, modelVersion)
                     faceStore.markGroupingCompleted(engineId, modelVersion, strategyVersion, peopleCount, finalCount)
+                    IndexingStatusCountsCache.clear(context)
                     FaceStoreEvents.notifyAllUpdated()
                     ClusteringResult(
                         grouped = true,
@@ -1348,10 +1382,10 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                     )
                 }
 
-                val statusMessage = if (result.grouped) {
-                    "Successfully grouped into ${result.peopleCount} people profiles."
-                } else {
-                    "People are already grouped."
+                val statusMessage = when {
+                    result.faceCount <= 0 -> "No detected faces to cluster yet."
+                    result.grouped -> "Grouped ${result.faceCount} faces into ${result.peopleCount} people."
+                    else -> "People are already grouped (${result.peopleCount} people)."
                 }
                 val groupingStatus = "Grouping complete · ${result.peopleCount} people · ${result.unassignedCount} unassigned"
                 _uiState.update {
@@ -1444,7 +1478,9 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
     fun resetFaceClusters(engineId: String = YoloFaceConstants.ENGINE_ID) {
         val state = _uiState.value
         val clusteringState = if (engineId == YoloFaceConstants.ENGINE_ID) state.yoloClustering else state.clustering
-        if (clusteringState.isClusteringRunning) return
+        val findingState = if (engineId == YoloFaceConstants.ENGINE_ID) state.yoloFaceFinding else state.faceFinding
+        if (clusteringState.isClusteringRunning || findingState.isRunning || findingState.isPaused) return
+        if (IndexingForegroundService.isTaskActiveInProcess(IndexingForegroundService.TASK_FACE)) return
 
         viewModelScope.launch {
             val resetHandle = FaceProcessingCoordinator.beginOperation(
@@ -1456,6 +1492,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             try {
                 withContext(Dispatchers.IO) {
                     faceStore.resetClustersOnly(engineId)
+                    IndexingStatusCountsCache.clear(context)
+                    IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_FACE)
                 }
                 _uiState.update {
                     if (engineId == YoloFaceConstants.ENGINE_ID) {
@@ -1463,7 +1501,11 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                             yoloClustering = it.yoloClustering.copy(
                                 summaries = emptyList(),
                                 isClusteringRunning = false,
-                                statusMessage = "YOLO v5 clusters reset. Stored facial embeddings preserved."
+                                statusMessage = "Clusters reset. Stored facial embeddings preserved."
+                            ),
+                            yoloFaceFinding = it.yoloFaceFinding.copy(
+                                clusteringStage = StageProgress(),
+                                groupingStatus = "Clusters reset · ready to cluster"
                             )
                         )
                     } else {
@@ -1472,10 +1514,15 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                                 summaries = emptyList(),
                                 isClusteringRunning = false,
                                 statusMessage = "Clusters reset. Stored facial embeddings preserved."
+                            ),
+                            faceFinding = it.faceFinding.copy(
+                                clusteringStage = StageProgress(),
+                                groupingStatus = "Clusters reset · ready to cluster"
                             )
                         )
                     }
                 }
+                refreshCounts()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1534,6 +1581,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
                 it.copy(clustering = it.clustering.copy(minGroupFaces = coerced))
             }
         }
+        FaceStoreEvents.notifyPeopleUpdated()
+        refreshCounts()
     }
 
     fun updateClusterDistance(distance: Float, engineId: String = YoloFaceConstants.ENGINE_ID) {
@@ -1626,6 +1675,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun clearAndReindexOcr() {
+        if (_uiState.value.ocr.isRunning) return
         val ocrCandidateMedia = if (OcrIndexingSettings.isVideoOcrEnabled(context)) {
             currentAllMedia.ifEmpty { currentPhotos }
         } else {
@@ -1634,7 +1684,8 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
         if (ocrCandidateMedia.isEmpty()) return
         ocrStartTimeMillis = System.currentTimeMillis()
         ocrStartProcessed = 0
-        _uiState.update { it.copy(ocr = it.ocr.copy(isRunning = true, isPaused = false, processed = 0, error = null)) }
+        _uiState.update { it.copy(ocr = it.ocr.copy(isRunning = true, isPaused = false, processed = 0, failedCount = 0, error = null)) }
+        IndexingStatusCountsCache.clear(context)
         optimisticGuardUntilByTask[IndexingForegroundService.TASK_OCR] = System.currentTimeMillis() + 1_500L
         IndexingForegroundService.startOcr(
             context = context,
@@ -1645,6 +1696,21 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             mlKitLanguages = currentMlKitLanguages.toList(),
             ppOcrPacks = currentPpOcrScriptPacks.toList()
         )
+    }
+
+    fun clearOcrCache() {
+        if (_uiState.value.ocr.isRunning) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                TesseractOcr.clearCachedResults(context)
+                IndexingStatusCountsCache.clear(context)
+                IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_OCR)
+            }
+            _uiState.update {
+                it.copy(ocr = it.ocr.copy(processed = 0, cachedCount = 0, failedCount = 0, error = null))
+            }
+            refreshOcrCountsOnly()
+        }
     }
 
     // Select which configured provider/model the AI Vision indexer will use.
@@ -1752,9 +1818,11 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
         val state = _uiState.value
         if (!state.ai.hasApiKey || state.ai.scopedTotalPhotos <= 0) return
         // AI Vision can run concurrently with OCR, Face Scan, and Location.
+        IndexingStatusCountsCache.clear(context)
         aiStartTimeMillis = System.currentTimeMillis()
         aiStartProcessed = 0
         _uiState.update { it.copy(ai = it.ai.copy(isRunning = true, isPaused = false, processed = 0, failedCount = 0, error = null)) }
+        optimisticGuardUntilByTask[IndexingForegroundService.TASK_AI] = System.currentTimeMillis() + 1_500L
         IndexingForegroundService.startAi(context, rescanAll = true, retryFailedOnly = false)
     }
 
@@ -1765,12 +1833,17 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
         aiStartTimeMillis = System.currentTimeMillis()
         aiStartProcessed = state.ai.processed
         _uiState.update { it.copy(ai = it.ai.copy(isRunning = true, isPaused = false, error = null)) }
+        optimisticGuardUntilByTask[IndexingForegroundService.TASK_AI] = System.currentTimeMillis() + 1_500L
         IndexingForegroundService.startAi(context, rescanAll = false, retryFailedOnly = true)
     }
 
     fun clearAiCache() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { aiStore.clearSearchIndexCache() }
+            withContext(Dispatchers.IO) {
+                aiStore.clearSearchIndexCache()
+                IndexingStatusCountsCache.clear(context)
+                IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_AI)
+            }
             refreshCounts()
         }
     }
@@ -1850,6 +1923,7 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
     fun clearAndReindexSemantic() {
         val state = _uiState.value.semantic
         if (!state.isModelInstalled || state.scopedTotalPhotos <= 0) return
+        IndexingStatusCountsCache.clear(context)
         _uiState.update { it.copy(semantic = it.semantic.copy(isRunning = true, isPaused = false, processed = 0, error = null)) }
         optimisticGuardUntilByTask[IndexingForegroundService.TASK_SEMANTIC] = System.currentTimeMillis() + 1_500L
         IndexingForegroundService.startSemantic(context, rescanAll = true)
@@ -1861,7 +1935,18 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
             withContext(Dispatchers.IO) {
                 semanticStore.clearForModel(profile.visionModelId)
                 knowledgeStore.clearForModel(profile.knowledgeModelId)
+                runCatching {
+                    com.amresalehin.emregallery.intelligence.semantic.EmbeddingGraphCacheStore
+                        .getInstance(context)
+                        .clearAll()
+                }
+                com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.clearFastFingerprintCache()
+                com.amresalehin.emregallery.pkm.vault.UnifiedKnowledgeIndexer.invalidateCountCache()
+                IndexingStatusCountsCache.clear(context)
+                IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_SEMANTIC)
+                IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_KNOWLEDGE)
             }
+            com.amresalehin.emregallery.pkm.vault.KnowledgeLinkEvents.notifyChanged()
             refreshCounts()
         }
     }
@@ -1869,8 +1954,15 @@ class IndexingStatusViewModel(application: Application) : AndroidViewModel(appli
     fun deleteSemanticModel() {
         val profile = SemanticIndexingSettings.getSelectedProfile(context)
         stopSemanticIndexing()
+        IndexingForegroundService.cancel(context, IndexingForegroundService.TASK_KNOWLEDGE)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { SemanticModelManager.deleteModel(context, profile) }
+            withContext(Dispatchers.IO) {
+                SemanticModelManager.deleteModel(context, profile)
+                IndexingStatusCountsCache.clear(context)
+                IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_SEMANTIC_MODEL)
+                IndexingForegroundService.clearIdleTaskSnapshot(context, IndexingForegroundService.TASK_KNOWLEDGE)
+            }
+            com.amresalehin.emregallery.pkm.vault.KnowledgeLinkEvents.notifyChanged()
             refreshCounts()
         }
     }

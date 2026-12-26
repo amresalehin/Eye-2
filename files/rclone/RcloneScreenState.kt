@@ -66,6 +66,7 @@ internal sealed interface RcloneRoute {
         val prefillRemoteName: String? = null,
         val prefillRemotePath: String = ""
     ) : RcloneRoute
+    data object GooglePhotosWeb : RcloneRoute
 }
 
 /**

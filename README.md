@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/icon.svg" alt="Emre app icon" width="96" height="96" />
   <h1>Emre</h1>
-  <p><code>Kotlin</code> · <code>Jetpack Compose</code> · <code>Material 3</code> · <code>Android 7.0+</code></p>
+  <p><code>Kotlin</code> · <code>Jetpack Compose</code> · <code>Material 3</code> · <code>Android 8.0+</code></p>
 </div>
 
 **Emre** is my dream project meant for creating a personal life companion that seamlessly tracks my daily journeys, wellness, reflections, media moments, and digital footprints. The name **Emre** has roots associated with two distinct linguistic traditions. It is commonly connected to the Turkish **Emre**, which is associated with the Old Turkic root *amraq / amran*, expressing **love, affection, longing, or being beloved**. Another etymological interpretation connects **Emreh** to the Persian **hamrāh (همراه)**, literally meaning **“companion” or “fellow traveler.”**

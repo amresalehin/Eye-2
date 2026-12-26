@@ -253,7 +253,7 @@ class ViewerVideoState(
         private set
     var videoRotationDegrees by mutableIntStateOf(0)
         private set
-    private var audioFocusRequest: Any? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     @Volatile private var isAudioDucked = false
     @Volatile private var playbackEnded = false
 
@@ -488,29 +488,18 @@ class ViewerVideoState(
     private fun requestAudioFocus() {
         val manager = appContext?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val existing = audioFocusRequest as? AudioFocusRequest
-            val request = existing ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                .build()
-                .also { audioFocusRequest = it }
-            runCatching { manager.requestAudioFocus(request) }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching {
-                manager.requestAudioFocus(
-                    audioFocusChangeListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        }
+        val existing = audioFocusRequest
+        val request = existing ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener(audioFocusChangeListener)
+            .build()
+            .also { audioFocusRequest = it }
+        runCatching { manager.requestAudioFocus(request) }
     }
 
     private fun abandonAudioFocus() {
@@ -529,15 +518,10 @@ class ViewerVideoState(
             }
         }
 
+        val request = audioFocusRequest ?: return
         val manager = appContext?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = audioFocusRequest as? AudioFocusRequest ?: return
-            runCatching { manager.abandonAudioFocusRequest(request) }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching { manager.abandonAudioFocus(audioFocusChangeListener) }
-        }
+        runCatching { manager.abandonAudioFocusRequest(request) }
     }
 
     fun nudgePausedSurfaceFrame() {
@@ -2152,11 +2136,10 @@ fun VideoPlayerSurface(
         return
     }
 
-    // Keep the cached poster underneath and reveal the first rendered video frame over it.
-    // SurfaceView alpha requires API 26+; keep LibVLC SurfaceView opaque on API 24-25 while
-    // Media3's TextureView continues to support alpha on all API levels.
+    // Keep the cached poster underneath and fade the first rendered video frame in over it.
+    // SurfaceView alpha is supported on API 26+, which is this app's minimum Android version.
+    // Reveal the decoded video frame immediately without adding a 180ms fade over the poster.
     val surfaceAlpha = if (videoState.isFirstFrameRendered) 1f else 0f
-    val vlcSurfaceAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) surfaceAlpha else 1f
     val vlcPlayer = videoState.libVlcPlayer
     val media3Player = videoState.player
     val resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -2189,7 +2172,7 @@ fun VideoPlayerSurface(
                         },
                         modifier = Modifier
                             .fillMaxSize()
-                            .alpha(vlcSurfaceAlpha)
+                            .alpha(surfaceAlpha)
                     )
                 }
                 DisposableEffect(activeVlc, surfaceOwner) {

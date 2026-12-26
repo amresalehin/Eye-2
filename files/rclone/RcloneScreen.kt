@@ -95,6 +95,14 @@ internal fun RcloneScreen(
 
     // Dedicated full-screen Round Sync subscreens or main tabbed/browser scaffold
     when (val currentRoute = state.route) {
+        is RcloneRoute.GooglePhotosWeb -> {
+            GooglePhotosWebScreen(
+                isVisible = isVisible,
+                onMessage = onMessage,
+                onBack = { state.route = RcloneRoute.Root }
+            )
+        }
+
         is RcloneRoute.AddProviderPicker -> {
             RcloneAddProviderScreen(
                 isVisible = isVisible,
@@ -120,6 +128,7 @@ internal fun RcloneScreen(
                     }
                 },
                 onImportConfig = ::launchImportFilePicker,
+                onOpenGooglePhotosWeb = { state.route = RcloneRoute.GooglePhotosWeb },
                 onMessage = onMessage,
                 onCompleted = { savedName ->
                     val wasEdit = currentRoute.editingRemoteName != null
@@ -339,6 +348,7 @@ internal fun RcloneScreen(
                                 activeServers = activeServers,
                                 onAddRemote = { state.route = RcloneRoute.AddProviderPicker },
                                 onImportConfig = ::launchImportFilePicker,
+                                onOpenGooglePhotosWeb = { state.route = RcloneRoute.GooglePhotosWeb },
                                 onOpenRemote = { remote -> state.loadRemoteDirectory(remote, "") },
                                 onRemoteDetails = { remote -> state.route = RcloneRoute.RemoteDetails(remote) },
                                 onEditRemote = state::openEditRemote,

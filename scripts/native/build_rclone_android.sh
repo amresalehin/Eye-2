@@ -16,10 +16,10 @@ set -euo pipefail
 #   third_party/rclone-android/<abi>/include/librclone.h
 #   app/src/main/jniLibs/<abi>/librclone.so
 #
-# Usage: bash scripts/native/build_rclone_android.sh [arm64-v8a|armeabi-v7a|x86_64|arm64-v8a,armeabi-v7a]
+# Usage: bash scripts/native/build_rclone_android.sh [arm64-v8a|x86_64|arm64-v8a,x86_64]
 
 RCLONE_VERSION="${RCLONE_VERSION:-v1.76.1}"
-ANDROID_API="${ANDROID_API:-24}"
+ANDROID_API="${ANDROID_API:-26}"
 TARGET_ABIS="${1:-${TARGET_ABIS:-arm64-v8a}}"
 # Set RCLONE_FULL_BACKENDS=1 to include all ~70 upstream backends instead of the lean mobile set.
 RCLONE_FULL_BACKENDS="${RCLONE_FULL_BACKENDS:-0}"
@@ -81,21 +81,11 @@ for ABI in "${ABI_LIST[@]}"; do
   case "$ABI" in
     arm64-v8a)
       GO_ARCH="arm64"
-      GO_ARM=""
       TARGET_TRIPLE="aarch64-linux-android"
-      PAGE_SIZE_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
-      ;;
-    armeabi-v7a)
-      GO_ARCH="arm"
-      GO_ARM="7"
-      TARGET_TRIPLE="armv7a-linux-androideabi"
-      PAGE_SIZE_LDFLAGS=""
       ;;
     x86_64)
       GO_ARCH="amd64"
-      GO_ARM=""
       TARGET_TRIPLE="x86_64-linux-android"
-      PAGE_SIZE_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
       ;;
     *)
       echo "Unsupported ABI: $ABI" >&2
@@ -192,14 +182,13 @@ PY
 
   mkdir -p "$ABI_OUT/lib" "$ABI_OUT/include"
 
-  EXT_LDFLAGS="-Wl,-soname,librclone.so${PAGE_SIZE_LDFLAGS:+ $PAGE_SIZE_LDFLAGS}"
+  EXT_LDFLAGS="-Wl,-soname,librclone.so -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
 
   echo "Building lean librclone.so ($RCLONE_VERSION) for $ABI (GOARCH=$GO_ARCH, API=$ANDROID_API)..."
   pushd "$RCLONE_SRC" >/dev/null
   CGO_ENABLED=1 \
   GOOS=android \
   GOARCH="$GO_ARCH" \
-  GOARM="$GO_ARM" \
   CC="$CC_BIN" \
   CXX="$CXX_BIN" \
   AR="${TOOLCHAIN}/bin/llvm-ar" \

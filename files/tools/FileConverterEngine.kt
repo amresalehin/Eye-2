@@ -45,6 +45,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.Deflater
@@ -2189,7 +2190,7 @@ object FileConverterEngine {
     private fun convertToBase64(source: File, outDir: File, options: ConversionOptions): File {
         val out = buildOutputFile(outDir, "${baseNameWithoutExt(source)}_b64", "txt", options)
         val bytes = source.readBytes()
-        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        val encoded = Base64.getEncoder().encodeToString(bytes)
         out.writeText(encoded, Charsets.UTF_8)
         return out
     }

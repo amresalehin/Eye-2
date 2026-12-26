@@ -8,9 +8,9 @@ set -euo pipefail
 #   third_party/brave-adblock-android/<abi>/lib/libemre_adblock.so
 #   app/src/main/jniLibs/<abi>/libemre_adblock.so
 #
-# Usage: bash scripts/native/build_brave_adblock_android.sh [arm64-v8a|armeabi-v7a|x86_64|arm64-v8a,armeabi-v7a]
+# Usage: bash scripts/native/build_brave_adblock_android.sh [arm64-v8a|x86_64|arm64-v8a,x86_64]
 
-ANDROID_API="${ANDROID_API:-24}"
+ANDROID_API="${ANDROID_API:-26}"
 TARGET_ABIS="${1:-${TARGET_ABIS:-arm64-v8a}}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -69,19 +69,11 @@ for ABI in "${ABI_LIST[@]}"; do
       RUST_TARGET="aarch64-linux-android"
       CARGO_TARGET_ENV="AARCH64_LINUX_ANDROID"
       CLANG_PREFIX="aarch64-linux-android${ANDROID_API}"
-      PAGE_SIZE_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
-      ;;
-    armeabi-v7a)
-      RUST_TARGET="armv7-linux-androideabi"
-      CARGO_TARGET_ENV="ARMV7_LINUX_ANDROIDEABI"
-      CLANG_PREFIX="armv7a-linux-androideabi${ANDROID_API}"
-      PAGE_SIZE_RUSTFLAGS=""
       ;;
     x86_64)
       RUST_TARGET="x86_64-linux-android"
       CARGO_TARGET_ENV="X86_64_LINUX_ANDROID"
       CLANG_PREFIX="x86_64-linux-android${ANDROID_API}"
-      PAGE_SIZE_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
       ;;
     *)
       echo "Unsupported ABI: $ABI" >&2
@@ -107,7 +99,7 @@ for ABI in "${ABI_LIST[@]}"; do
   fi
 
   echo "Building Brave adblock-rust JNI for $ABI ($RUST_TARGET)..."
-  env     "CARGO_TARGET_${CARGO_TARGET_ENV}_LINKER=$LINKER"     "CARGO_TARGET_${CARGO_TARGET_ENV}_AR=$AR_TOOL"     "CC_${RUST_TARGET//-/_}=$LINKER"     "AR_${RUST_TARGET//-/_}=$AR_TOOL"     RUSTFLAGS="${PAGE_SIZE_RUSTFLAGS:+$PAGE_SIZE_RUSTFLAGS }-C link-arg=-Wl,--strip-debug"     cargo build       --manifest-path "$CRATE_DIR/Cargo.toml"       --release       --target "$RUST_TARGET"
+  env     "CARGO_TARGET_${CARGO_TARGET_ENV}_LINKER=$LINKER"     "CARGO_TARGET_${CARGO_TARGET_ENV}_AR=$AR_TOOL"     "CC_${RUST_TARGET//-/_}=$LINKER"     "AR_${RUST_TARGET//-/_}=$AR_TOOL"     RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--strip-debug"     cargo build       --manifest-path "$CRATE_DIR/Cargo.toml"       --release       --target "$RUST_TARGET"
 
   BUILT_SO="$CRATE_DIR/target/$RUST_TARGET/release/libemre_adblock.so"
   if [ ! -f "$BUILT_SO" ]; then

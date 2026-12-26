@@ -136,23 +136,12 @@ fun resolveEmreGalleryDarkTheme(theme: String, systemDark: Boolean): Boolean = w
     else -> systemDark
 }
 
-internal fun resolveNavigationBarColor(
-    darkTheme: Boolean,
-    sdkInt: Int = android.os.Build.VERSION.SDK_INT
-): Int = if (!darkTheme && sdkInt < android.os.Build.VERSION_CODES.O) {
-    // Light navigation bar icons were added in API 26; use a translucent dark scrim
-    // in light mode on API 24-25 so white system navigation icons stay legible.
-    0x66000000
-} else {
-    android.graphics.Color.TRANSPARENT
-}
-
 /** Applies the selected palette to the Activity window before content is drawn. */
 fun applyEmreGalleryWindowTheme(window: Window, darkTheme: Boolean) {
     val colors = if (darkTheme) Dark else Light
     window.setBackgroundDrawable(ColorDrawable(colors.background.toArgb()))
     window.statusBarColor = android.graphics.Color.TRANSPARENT
-    window.navigationBarColor = resolveNavigationBarColor(darkTheme)
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false

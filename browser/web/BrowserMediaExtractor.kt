@@ -683,7 +683,7 @@ class BrowserMediaExtractor(private val context: Context) {
                     ): Boolean {
                         Log.e(
                             "BrowserMediaExtractor",
-                            "Renderer process exited (didCrash=${if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) detail?.didCrash() else null}); ending this attempt so the provider can retry"
+                            "Renderer process exited (didCrash=${detail?.didCrash()}); ending this attempt so the provider can retry"
                         )
                         mainHandler.post {
                             if (!isCurrentRun() || isExtractionCompleted) return@post

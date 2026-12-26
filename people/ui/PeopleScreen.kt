@@ -34,12 +34,12 @@ import com.amresalehin.emregallery.core.catalog.RandomSortOrder
 import com.amresalehin.emregallery.gallery.home.HomeViewOptionsBottomSheet
 import com.amresalehin.emregallery.core.media.ThumbnailUtils
 import com.amresalehin.emregallery.gallery.home.PrefetchUpcomingMediaThumbnails
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.lazy.LazyListState
-import com.amresalehin.emregallery.gallery.home.JustifiedMosaicRow
-import com.amresalehin.emregallery.gallery.home.TrueMosaicRow
-import com.amresalehin.emregallery.gallery.home.packTrueMosaicRows
-import com.amresalehin.emregallery.navigation.GalleryFloatingSnackbarHost
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import com.amresalehin.emregallery.gallery.home.HomeFastStaggeredGridScrollbar
 import com.amresalehin.emregallery.gallery.home.SectionSelectAllHeader
 import com.amresalehin.emregallery.gallery.home.normalizeHomeGridStyle
 import com.amresalehin.emregallery.gallery.home.rememberGalleryFlingBehavior
@@ -47,6 +47,7 @@ import com.amresalehin.emregallery.gallery.home.trueMediaAspectRatio
 import kotlin.math.roundToInt
 import com.amresalehin.emregallery.gallery.home.rememberSlideSelectionGestureModifier
 import com.amresalehin.emregallery.gallery.home.rememberSlideSelectionTargetModifier
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +58,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -116,6 +118,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
+import com.amresalehin.emregallery.navigation.GalleryFloatingSnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -169,10 +172,17 @@ import com.amresalehin.emregallery.people.data.PersonRelationType
 import com.amresalehin.emregallery.people.data.PersonSummary
 import com.amresalehin.emregallery.people.data.StoredFace
 import com.amresalehin.emregallery.studio.backup.BackupRestoreEvents
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.BoxWithConstraints
+import com.amresalehin.emregallery.gallery.home.JustifiedMosaicRow
+import com.amresalehin.emregallery.gallery.home.TrueMosaicRow
+import com.amresalehin.emregallery.gallery.home.packTrueMosaicRows
 
 private enum class PersonPhotoFilter(val label: String) {
     ALL("All"),
@@ -291,17 +301,51 @@ fun PeopleScreen(
         onError = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
     )
 
-    fun showUndoableSnackbar(message: String) {
+    val mutationSnackbarMutex = remember { Mutex() }
+
+    fun showMutationSnackbar(
+        message: String,
+        undoable: Boolean = false,
+        mutation: suspend () -> Unit
+    ) {
         scope.launch {
-            val res = snackbarHostState.showSnackbar(
-                message = message,
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Short
-            )
-            if (res == SnackbarResult.ActionPerformed) {
-                val undone = withContext(Dispatchers.IO) { store.undoLastCorrection(activeEngineId) }
-                if (undone != null) {
-                    snackbarHostState.showSnackbar(undone, duration = SnackbarDuration.Short)
+            mutationSnackbarMutex.withLock {
+                val previousCorrectionId = if (undoable) {
+                    withContext(Dispatchers.IO) { store.latestCorrectionId(activeEngineId) }
+                } else {
+                    null
+                }
+
+                try {
+                    mutation()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    snackbarHostState.showSnackbar(
+                        "Couldn't complete action",
+                        duration = SnackbarDuration.Short
+                    )
+                    return@withLock
+                }
+
+                val correctionId = if (undoable) {
+                    withContext(Dispatchers.IO) { store.latestCorrectionId(activeEngineId) }
+                        ?.takeIf { it != previousCorrectionId }
+                } else {
+                    null
+                }
+                val result = snackbarHostState.showSnackbar(
+                    message = message,
+                    actionLabel = if (correctionId != null) "Undo" else null,
+                    duration = SnackbarDuration.Short
+                )
+                if (result == SnackbarResult.ActionPerformed && correctionId != null) {
+                    val undone = withContext(Dispatchers.IO) {
+                        store.undoCorrection(correctionId, activeEngineId)
+                    }
+                    if (undone != null) {
+                        snackbarHostState.showSnackbar(undone, duration = SnackbarDuration.Short)
+                    }
                 }
             }
         }
@@ -309,25 +353,43 @@ fun PeopleScreen(
 
     LaunchedEffect(storeVersion, restoreVersion, isVisible, activeEngineId) {
         if (!isVisible) return@LaunchedEffect
-        // Stage 1: render visible people immediately (from cache or single-pass batch load)
-        val vis = withContext(Dispatchers.IO) {
+        // Stage 1: render visible people immediately (0ms from RAM cache or 1-row SQLite snapshot)
+        val vis = if (store.isVisiblePeopleCacheFresh(activeEngineId)) {
+            store.getCachedVisiblePeople(activeEngineId)
+        } else {
+            null
+        } ?: withContext(Dispatchers.IO) {
             runCatching { store.loadVisiblePeopleCached(activeEngineId) }.getOrDefault(emptyList())
         }
-        visiblePeople = vis
-        // Stage 2: load secondary tabs & merge suggestions without blocking first frame
-        val secondary = withContext(Dispatchers.IO) {
-            val hid = runCatching { store.loadHiddenPeople(activeEngineId) }.getOrDefault(emptyList())
-            val suggestions = runCatching { store.findMergeSuggestions(activeEngineId) }.getOrDefault(emptyList())
-            val history = runCatching { store.getRecentCorrections(activeEngineId, limit = 25) }.getOrDefault(emptyList())
-            Triple(hid, suggestions, history)
+        if (visiblePeople != vis) {
+            visiblePeople = vis
         }
-        hiddenPeople = secondary.first
-        mergeSuggestions = secondary.second
-        recentCorrections = secondary.third
-        if (vis.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                runCatching { store.preloadAllPeopleFaces(activeEngineId) }
-            }
+        // Stage 2: lightweight hidden people + recent corrections (fast indexed queries)
+        val (hid, history) = withContext(Dispatchers.IO) {
+            val h = runCatching { store.loadHiddenPeople(activeEngineId) }.getOrDefault(emptyList())
+            val rec = runCatching { store.getRecentCorrections(activeEngineId, limit = 25) }.getOrDefault(emptyList())
+            h to rec
+        }
+        hiddenPeople = hid
+        recentCorrections = history
+    }
+
+    // Cooperatively warm visible people avatars in the background (uncapped, scroll-idle-aware, cancellable)
+    LaunchedEffect(visiblePeople, activeEngineId, isVisible) {
+        if (!isVisible || visiblePeople.isEmpty()) return@LaunchedEffect
+        delay(250L)
+        com.amresalehin.emregallery.people.data.FaceThumbnailFetcher.prewarmPeopleAvatarsAsync(
+            context = context,
+            people = visiblePeople,
+            fallbackEngineId = activeEngineId
+        )
+    }
+
+    // Only compute uncapped merge suggestions when the user actually opens the Merge tab
+    LaunchedEffect(storeVersion, restoreVersion, isVisible, activeEngineId, activeTab) {
+        if (!isVisible || activeTab != PeopleTab.MERGE) return@LaunchedEffect
+        mergeSuggestions = withContext(Dispatchers.Default) {
+            runCatching { store.findMergeSuggestions(activeEngineId) }.getOrDefault(emptyList())
         }
     }
 
@@ -424,8 +486,7 @@ fun PeopleScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             GalleryFloatingSnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = PEOPLE_FLOATING_BAR_CLEARANCE)
+                hostState = snackbarHostState
             )
         },
         containerColor = MaterialTheme.colorScheme.background
@@ -524,25 +585,28 @@ fun PeopleScreen(
                         }
                     },
                     onRemoveFace = { face ->
-                        scope.launch(Dispatchers.IO) {
-                            store.removeFaceFromPerson(face.mediaUri, face.faceIndex, activeEngineId)
+                        showMutationSnackbar("Removed face from person", undoable = true) {
+                            withContext(Dispatchers.IO) {
+                                store.removeFaceFromPerson(face.mediaUri, face.faceIndex, activeEngineId)
+                            }
                         }
-                        showUndoableSnackbar("Removed face from person")
                     },
                     onBulkRemoveFaces = { facePairs ->
-                        scope.launch(Dispatchers.IO) {
-                            store.dismissFaces(facePairs, activeEngineId)
+                        showMutationSnackbar("Removed ${facePairs.size} face(s)") {
+                            withContext(Dispatchers.IO) {
+                                store.dismissFaces(facePairs, activeEngineId)
+                            }
                         }
-                        showUndoableSnackbar("Removed ${facePairs.size} face(s)")
                     },
                     onBulkMoveFaces = { facePairs ->
                         bulkAssignFaces = selectedPerson.id to facePairs
                     },
                     onBulkSplitFaces = { facePairs ->
-                        scope.launch(Dispatchers.IO) {
-                            store.splitFacesIntoNewPerson(facePairs, "", activeEngineId)
+                        showMutationSnackbar("Split ${facePairs.size} face(s) into new person") {
+                            withContext(Dispatchers.IO) {
+                                store.splitFacesIntoNewPerson(facePairs, "", activeEngineId)
+                            }
                         }
-                        showUndoableSnackbar("Split ${facePairs.size} face(s) into new person")
                     }
                 )
             } else {
@@ -558,19 +622,27 @@ fun PeopleScreen(
                     hiddenCount = hiddenPeople.size,
                     mergeSuggestions = mergeSuggestions,
                     recentCorrections = recentCorrections,
-                    onUndoCorrection = { correctionId ->
+                    onUndoCorrection = { entry ->
                         scope.launch {
-                            val undone = withContext(Dispatchers.IO) { store.undoCorrection(correctionId, activeEngineId) }
-                            if (undone != null) snackbarHostState.showSnackbar(undone, duration = SnackbarDuration.Short)
+                            val undone = withContext(Dispatchers.IO) { store.undoCorrection(entry.id, activeEngineId) }
+                            if (undone != null) snackbarHostState.showSnackbar(undone)
                         }
                     },
                     onAcceptMerge = { suggestion ->
-                        scope.launch(Dispatchers.IO) {
-                            store.mergePeople(suggestion.source.id, suggestion.target.id)
+                        showMutationSnackbar("Merged similar people", undoable = true) {
+                            withContext(Dispatchers.IO) {
+                                store.mergePeople(suggestion.source.id, suggestion.target.id)
+                            }
+                            mergeSuggestions = mergeSuggestions.filterNot {
+                                it.source.id == suggestion.source.id || it.target.id == suggestion.source.id
+                            }
                         }
-                        showUndoableSnackbar("Merged similar people")
                     },
                     onDismissSuggestion = { suggestion ->
+                        mergeSuggestions = mergeSuggestions.filterNot {
+                            (it.source.id == suggestion.source.id && it.target.id == suggestion.target.id) ||
+                                (it.source.id == suggestion.target.id && it.target.id == suggestion.source.id)
+                        }
                         scope.launch(Dispatchers.IO) {
                             store.dismissMergeSuggestion(suggestion.source.id, suggestion.target.id, activeEngineId)
                         }
@@ -579,25 +651,17 @@ fun PeopleScreen(
                     onOpenIndexStatus = onOpenIndexStatus,
                     onOpenPerson = { selectedPersonId = it.id },
                     onBulkPinPeople = { ids, pinned ->
-                        scope.launch(Dispatchers.IO) {
-                            ids.forEach { store.setPersonPinned(it, pinned) }
-                        }
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                if (pinned) "Pinned ${ids.size}" else "Unpinned ${ids.size}",
-                                duration = SnackbarDuration.Short
-                            )
+                        showMutationSnackbar(if (pinned) "Pinned ${ids.size}" else "Unpinned ${ids.size}") {
+                            withContext(Dispatchers.IO) {
+                                store.setPeoplePinnedBatch(ids, pinned)
+                            }
                         }
                     },
                     onBulkHidePeople = { ids, hidden ->
-                        scope.launch(Dispatchers.IO) {
-                            ids.forEach { store.setPersonHidden(it, hidden) }
-                        }
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                if (hidden) "Hidden ${ids.size}" else "Unhidden ${ids.size}",
-                                duration = SnackbarDuration.Short
-                            )
+                        showMutationSnackbar(if (hidden) "Hidden ${ids.size}" else "Unhidden ${ids.size}") {
+                            withContext(Dispatchers.IO) {
+                                store.setPeopleHiddenBatch(ids, hidden)
+                            }
                         }
                     },
                     onBulkMergePeople = { selectedList ->
@@ -611,10 +675,11 @@ fun PeopleScreen(
                             )
                             val target = sorted.first()
                             val sources = sorted.drop(1)
-                            scope.launch(Dispatchers.IO) {
-                                sources.forEach { store.mergePeople(it.id, target.id) }
+                            showMutationSnackbar("Merged ${selectedList.size} people") {
+                                withContext(Dispatchers.IO) {
+                                    store.mergePeopleBatch(sources.map { it.id }, target.id)
+                                }
                             }
-                            showUndoableSnackbar("Merged ${selectedList.size} people")
                         }
                     }
                 )
@@ -628,8 +693,9 @@ fun PeopleScreen(
             onDismiss = { renamingPerson = null },
             onConfirm = { newName ->
                 renamingPerson = null
-                scope.launch(Dispatchers.IO) { store.renamePerson(target.id, newName) }
-                showUndoableSnackbar("Updated name")
+                showMutationSnackbar("Updated name", undoable = true) {
+                    withContext(Dispatchers.IO) { store.renamePerson(target.id, newName) }
+                }
             }
         )
     }
@@ -642,17 +708,19 @@ fun PeopleScreen(
             onDismiss = { bulkAssignFaces = null },
             onAssignToExisting = { target ->
                 bulkAssignFaces = null
-                scope.launch(Dispatchers.IO) {
-                    store.assignFacesToPerson(facePairs, target.id, activeEngineId)
+                showMutationSnackbar("Moved ${facePairs.size} face(s)") {
+                    withContext(Dispatchers.IO) {
+                        store.assignFacesToPerson(facePairs, target.id, activeEngineId)
+                    }
                 }
-                showUndoableSnackbar("Moved ${facePairs.size} face(s)")
             },
             onCreateNewPerson = { name ->
                 bulkAssignFaces = null
-                scope.launch(Dispatchers.IO) {
-                    store.splitFacesIntoNewPerson(facePairs, name, activeEngineId)
+                showMutationSnackbar("Moved ${facePairs.size} face(s) to $name") {
+                    withContext(Dispatchers.IO) {
+                        store.splitFacesIntoNewPerson(facePairs, name, activeEngineId)
+                    }
                 }
-                showUndoableSnackbar("Moved ${facePairs.size} face(s) to $name")
             }
         )
     }
@@ -665,16 +733,16 @@ fun PeopleScreen(
             onDismiss = { mergingPerson = null },
             onAssignToExisting = { target ->
                 mergingPerson = null
-                scope.launch(Dispatchers.IO) {
-                    store.mergePeople(source.id, target.id)
-                    withContext(Dispatchers.Main) { selectedPersonId = target.id }
+                showMutationSnackbar("Merged people", undoable = true) {
+                    withContext(Dispatchers.IO) { store.mergePeople(source.id, target.id) }
+                    selectedPersonId = target.id
                 }
-                showUndoableSnackbar("Merged people")
             },
             onCreateNewPerson = { name ->
                 mergingPerson = null
-                scope.launch(Dispatchers.IO) { store.renamePerson(source.id, name) }
-                showUndoableSnackbar("Updated name")
+                showMutationSnackbar("Updated name", undoable = true) {
+                    withContext(Dispatchers.IO) { store.renamePerson(source.id, name) }
+                }
             }
         )
     }
@@ -746,35 +814,6 @@ private fun rememberAutoHideGridFilterRow(
 }
 
 @Composable
-private fun rememberAutoHideListFilterRow(
-    listState: LazyListState,
-    enabled: Boolean,
-    resetKey: Any? = Unit
-): Boolean {
-    var isVisible by remember(listState) { mutableStateOf(true) }
-    LaunchedEffect(listState, enabled, resetKey) {
-        isVisible = true
-        if (!enabled) return@LaunchedEffect
-        var prevIndex = listState.firstVisibleItemIndex
-        var prevOffset = listState.firstVisibleItemScrollOffset
-        snapshotFlow {
-            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
-        }.distinctUntilChanged().collect { (curIndex, curOffset, isScrolling) ->
-            isVisible = when {
-                curIndex == 0 && curOffset <= 12 -> true
-                !isScrolling -> isVisible
-                curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset + 24) -> false
-                curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset - 24) -> true
-                else -> isVisible
-            }
-            prevIndex = curIndex
-            prevOffset = curOffset
-        }
-    }
-    return isVisible
-}
-
-@Composable
 private fun PeopleGridView(
     activeTab: PeopleTab,
     onSelectTab: (PeopleTab) -> Unit,
@@ -787,7 +826,7 @@ private fun PeopleGridView(
     hiddenCount: Int,
     mergeSuggestions: List<MergeSuggestion>,
     recentCorrections: List<CorrectionEntry>,
-    onUndoCorrection: (Long) -> Unit,
+    onUndoCorrection: (CorrectionEntry) -> Unit,
     onAcceptMerge: (MergeSuggestion) -> Unit,
     onDismissSuggestion: (MergeSuggestion) -> Unit,
     onBack: () -> Unit,
@@ -1049,6 +1088,7 @@ private fun PeopleGridView(
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
+                            flingBehavior = rememberGalleryFlingBehavior(),
                             state = mergeListState,
                             contentPadding = PaddingValues(
                                 start = 16.dp,
@@ -1163,18 +1203,61 @@ private fun PeopleGridView(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    HistoryEntryPreview(entry = entry)
+                                    if (entry.secondaryPreviewMediaUri != null && entry.secondaryPreviewFaceIndex != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(56.dp)
+                                                .height(40.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            PeopleFaceThumbnail(
+                                                mediaUri = entry.previewMediaUri,
+                                                faceIndex = entry.previewFaceIndex,
+                                                engineId = entry.engineId,
+                                                bounds = entry.previewBounds,
+                                                fallbackText = entry.description,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                            )
+                                            PeopleFaceThumbnail(
+                                                mediaUri = entry.secondaryPreviewMediaUri,
+                                                faceIndex = entry.secondaryPreviewFaceIndex,
+                                                engineId = entry.engineId,
+                                                bounds = entry.secondaryPreviewBounds,
+                                                fallbackText = entry.description,
+                                                modifier = Modifier
+                                                    .offset(x = 20.dp)
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .border(
+                                                        width = 1.5.dp,
+                                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                        }
+                                    } else {
+                                        PeopleFaceThumbnail(
+                                            mediaUri = entry.previewMediaUri,
+                                            faceIndex = entry.previewFaceIndex,
+                                            engineId = entry.engineId,
+                                            bounds = entry.previewBounds,
+                                            fallbackText = entry.description,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = entry.description,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                            fontWeight = FontWeight.Medium
                                         )
                                         Text(
                                             text = dateFmt.format(Date(entry.createdAt)),
@@ -1185,7 +1268,7 @@ private fun PeopleGridView(
                                     PeopleMinimalPill(
                                         label = "Undo",
                                         selected = isLatest,
-                                        onClick = { onUndoCorrection(entry.id) }
+                                        onClick = { onUndoCorrection(entry) }
                                     )
                                 }
                             }
@@ -1248,8 +1331,26 @@ private fun PeopleGridView(
                     }
                     out
                 }
+                val appCtx = LocalContext.current.applicationContext
+                LaunchedEffect(filtered, gridState) {
+                    if (filtered.isEmpty()) return@LaunchedEffect
+                    snapshotFlow {
+                        gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    }
+                        .distinctUntilChanged()
+                        .collectLatest { lastVisible ->
+                            val start = (lastVisible + 1).coerceAtLeast(0)
+                            if (start < filtered.size) {
+                                com.amresalehin.emregallery.people.data.FaceThumbnailFetcher.prewarmPeopleAvatarsAsync(
+                                    context = appCtx,
+                                    people = filtered.subList(start, filtered.size)
+                                )
+                            }
+                        }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
+                    flingBehavior = rememberGalleryFlingBehavior(),
                     state = gridState,
                     columns = GridCells.Fixed(peopleGridColumns),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomClearance + 16.dp),
@@ -1443,7 +1544,7 @@ private fun PeopleGridView(
             PeopleFloatingNavigationBar(
                 current = activeTab,
                 hiddenBadgeCount = hiddenCount,
-                mergeBadgeCount = mergeSuggestions.size,
+                mergeBadgeCount = 0,
                 onSelect = onSelectTab,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1508,7 +1609,7 @@ private fun PersonDetailView(
     onBulkSplitFaces: (List<Pair<String, Int>>) -> Unit
 ) {
     val gridState = rememberLazyGridState()
-    val mosaicListState = rememberLazyListState()
+    val rowListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
     var showDetailViewOptions by remember { mutableStateOf(false) }
@@ -1517,33 +1618,27 @@ private fun PersonDetailView(
     var detailListView by remember(person.id) { mutableStateOf(false) }
     var detailSortOrder by remember(person.id) { mutableStateOf("date_taken_desc") }
     var detailGroupBy by remember(person.id) { mutableStateOf("month") }
+    val randomSeed by RandomSortOrder.seed.collectAsStateWithLifecycle()
+    var actionFace by remember { mutableStateOf<StoredFace?>(null) }
     var detailTab by remember(person.id) { mutableStateOf(PersonDetailTab.PHOTOS) }
     val normalizedDetailStyle = normalizeHomeGridStyle(detailGridStyle)
-    val useHomeRowLayout = detailTab == PersonDetailTab.PHOTOS &&
+    val useHomeRows = detailTab != PersonDetailTab.FACES &&
         !detailListView &&
         (normalizedDetailStyle == "mosaic" || normalizedDetailStyle == "masonry")
-    val showBackToTop by remember(useHomeRowLayout, gridState, mosaicListState) {
+    val showBackToTop by remember(useHomeRows, gridState, rowListState) {
         derivedStateOf {
-            if (useHomeRowLayout) {
-                mosaicListState.firstVisibleItemIndex > 2 || mosaicListState.firstVisibleItemScrollOffset > 1200
+            if (useHomeRows) {
+                rowListState.firstVisibleItemIndex > 4 || rowListState.firstVisibleItemScrollOffset > 1200
             } else {
                 gridState.firstVisibleItemIndex > 4 || gridState.firstVisibleItemScrollOffset > 1200
             }
         }
     }
-    val showGridFilterRow = rememberAutoHideGridFilterRow(
+    val showDetailFilterRow = rememberAutoHideGridFilterRow(
         gridState = gridState,
-        enabled = !useHomeRowLayout,
+        enabled = !useHomeRows,
         resetKey = person.id
     )
-    val showListFilterRow = rememberAutoHideListFilterRow(
-        listState = mosaicListState,
-        enabled = useHomeRowLayout,
-        resetKey = person.id
-    )
-    val showDetailFilterRow = if (useHomeRowLayout) showListFilterRow else showGridFilterRow
-    val randomSeed by RandomSortOrder.seed.collectAsStateWithLifecycle()
-    var actionFace by remember { mutableStateOf<StoredFace?>(null) }
     var photoFilter by remember(person.id) { mutableStateOf(PersonPhotoFilter.ALL) }
     var dateFilter by remember(person.id) { mutableStateOf(PersonDateFilter.ANY) }
     var selectedFolderFilter by remember(person.id) { mutableStateOf<String?>(null) }
@@ -1737,8 +1832,9 @@ private fun PersonDetailView(
                         val sp = person.petSpecies.replaceFirstChar { it.uppercase() }
                         if (sp.isNotBlank()) "$sp · " else "Pet · "
                     } else ""
+                    val countUnit = if (detailTab == PersonDetailTab.FACES) "faces" else "photos"
                     Text(
-                        text = "$petBadge${orderedMedia.size} photos",
+                        text = "$petBadge${orderedMedia.size} $countUnit",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1863,14 +1959,12 @@ private fun PersonDetailView(
                     spacing = 8.dp,
                     outlinedRow = false
                 ) {
-                    if (detailTab == PersonDetailTab.PHOTOS) {
-                        PersonPhotoFilter.entries.forEach { f ->
-                            PeopleMinimalPill(
-                                label = f.label,
-                                selected = photoFilter == f,
-                                onClick = { photoFilter = f }
-                            )
-                        }
+                    PersonPhotoFilter.entries.forEach { f ->
+                        PeopleMinimalPill(
+                            label = f.label,
+                            selected = photoFilter == f,
+                            onClick = { photoFilter = f }
+                        )
                     }
                     if (allPeople.size > 1) {
                         PeopleMinimalPill(
@@ -1943,9 +2037,8 @@ private fun PersonDetailView(
                     PrefetchUpcomingMediaThumbnails(
                         media = orderedMedia,
                         visibleLastIndexProvider = {
-                            if (useHomeRowLayout) {
-                                ((mosaicListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) + 1) *
-                                    detailGridColumns.coerceIn(1, 6)
+                            if (useHomeRows) {
+                                (rowListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) * detailGridColumns.coerceIn(1, 6)
                             } else {
                                 gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                             }
@@ -1959,23 +2052,15 @@ private fun PersonDetailView(
                         }
                     )
                 }
-                // Warm first 12 face crops gently while viewing Photos so switching to Faces is instant
+                // Warm all face crops for this person cooperatively in the background (uncapped, idle-aware, cancellable)
                 val appCtx = LocalContext.current.applicationContext
                 LaunchedEffect(person.id, orderedFaces) {
-                    if (detailTab == PersonDetailTab.PHOTOS && orderedFaces.isNotEmpty()) {
-                        delay(260L)
-                        val loader = coil.Coil.imageLoader(appCtx)
-                        orderedFaces.take(12).forEach { f ->
-                            loader.enqueue(
-                                ThumbnailUtils.buildFaceThumbnailRequest(
-                                    context = appCtx,
-                                    mediaUri = f.mediaUri,
-                                    faceIndex = f.faceIndex,
-                                    engineId = f.engineId,
-                                    bounds = android.graphics.RectF(f.boxLeft, f.boxTop, f.boxRight, f.boxBottom)
-                                )
-                            )
-                        }
+                    if (orderedFaces.isNotEmpty()) {
+                        delay(250L)
+                        com.amresalehin.emregallery.people.data.FaceThumbnailFetcher.prewarmFaceThumbnailsAsync(
+                            context = appCtx,
+                            faces = orderedFaces
+                        )
                     }
                 }
                 val (detailSections, detailFastScrollSections) = remember(orderedItems, detailGroupBy, detailTab) {
@@ -2021,136 +2106,115 @@ private fun PersonDetailView(
                         sectionsList to fastOut
                     }
                 }
-                val isTrueMosaic = normalizedDetailStyle == "mosaic"
-                val detailCols = detailGridColumns.coerceIn(1, 6)
-                val (detailRowSections, detailRowFastScrollSections) = remember(
-                    detailSections,
-                    detailCols,
-                    isTrueMosaic,
-                    useHomeRowLayout
-                ) {
-                    if (!useHomeRowLayout) {
-                        emptyList<Triple<String, List<Pair<StoredFace, MediaItem>>, List<List<MediaItem>>>>() to emptyList<FastScrollSection>()
-                    } else {
-                        val fastOut = ArrayList<FastScrollSection>()
-                        var runningIndex = 0
-                        val built = detailSections.map { (header, sectionItems) ->
-                            val sectionMedia = sectionItems.map { it.second }
-                            val rows = if (isTrueMosaic) {
-                                packTrueMosaicRows(sectionMedia, detailCols)
-                            } else {
-                                sectionMedia.chunked(detailCols)
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    if (useHomeRows) {
+                        val cols = detailGridColumns.coerceIn(1, 6)
+                        val isTrueMosaic = normalizedDetailStyle == "mosaic"
+                        val containerWidth = (maxWidth - 16.dp).coerceAtLeast(1.dp)
+                        // Mosaic/masonry rows open the photo directly on tap
+                        val (sectionRows, rowFastScrollSections) = remember(detailSections, cols, isTrueMosaic) {
+                            val builtRows = ArrayList<Triple<String, List<Pair<StoredFace, MediaItem>>, List<List<MediaItem>>>>(detailSections.size)
+                            val fastSections = ArrayList<FastScrollSection>()
+                            var idx = 0
+                            detailSections.forEach { (header, sectionItems) ->
+                                val media = sectionItems.map { it.second }
+                                val rows = if (isTrueMosaic) packTrueMosaicRows(media, cols) else media.chunked(cols)
+                                fastSections.add(FastScrollSection(label = header, itemIndex = idx))
+                                idx += 1 + rows.size
+                                builtRows.add(Triple(header, sectionItems, rows))
                             }
-                            fastOut.add(FastScrollSection(itemIndex = runningIndex, label = header))
-                            runningIndex += 1 + rows.size
-                            Triple(header, sectionItems, rows)
+                            builtRows to fastSections
                         }
-                        built to fastOut
-                    }
-                }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (useHomeRowLayout) {
-                        val rowOnLongPress = remember(orderedMedia) {
-                            { item: MediaItem ->
-                                if (item.uri !in selectedMediaUris) {
-                                    selectedMediaUris = selectedMediaUris + item.uri
+                        LazyColumn(
+                            flingBehavior = rememberGalleryFlingBehavior(),
+                            state = rowListState,
+                            contentPadding = PaddingValues(
+                                start = 8.dp,
+                                end = 8.dp,
+                                top = 4.dp,
+                                bottom = bottomClearance + 12.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(rememberSlideSelectionGestureModifier(slideSelectionController, rowListState))
+                        ) {
+                            sectionRows.forEachIndexed { sectionIndex, (header, sectionItems, rows) ->
+                                item(key = "person_sec_${header}_$sectionIndex") {
+                                    val allSectionSelected = sectionItems.isNotEmpty() && sectionItems.all { it.second.uri in selectedMediaUris }
+                                    SectionSelectAllHeader(
+                                        title = header,
+                                        itemCount = sectionItems.size,
+                                        allSelected = allSectionSelected,
+                                        onToggleSelectGroup = {
+                                            val uris = sectionItems.mapTo(HashSet()) { it.second.uri }
+                                            selectedMediaUris = if (allSectionSelected) {
+                                                selectedMediaUris - uris
+                                            } else {
+                                                selectedMediaUris + uris
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                            .testTag("person_detail_group_header_$sectionIndex")
+                                    )
                                 }
-                            }
-                        }
-                        val rowOnToggleSelection = remember(orderedMedia) {
-                            { item: MediaItem ->
-                                selectedMediaUris = if (item.uri in selectedMediaUris) {
-                                    selectedMediaUris - item.uri
-                                } else {
-                                    selectedMediaUris + item.uri
-                                }
-                            }
-                        }
-                        val rowOnOpen = remember(orderedMedia, onOpenPhoto) {
-                            { item: MediaItem -> onOpenPhoto(item, orderedMedia) }
-                        }
-                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val containerWidth = (maxWidth - 12.dp).coerceAtLeast(1.dp)
-                            LazyColumn(
-                                flingBehavior = rememberGalleryFlingBehavior(),
-                                state = mosaicListState,
-                                contentPadding = PaddingValues(
-                                    start = 6.dp,
-                                    end = 6.dp,
-                                    top = 4.dp,
-                                    bottom = bottomClearance + 12.dp
-                                ),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(rememberSlideSelectionGestureModifier(slideSelectionController, mosaicListState))
-                            ) {
-                                detailRowSections.forEachIndexed { sectionIndex, (header, sectionItems, rowChunks) ->
-                                    item(
-                                        key = "person_sec_${header}_$sectionIndex",
-                                        contentType = "section_header"
-                                    ) {
-                                        val allSectionSelected = sectionItems.isNotEmpty() && sectionItems.all { it.second.uri in selectedMediaUris }
-                                        SectionSelectAllHeader(
-                                            title = header,
-                                            itemCount = sectionItems.size,
-                                            allSelected = allSectionSelected,
-                                            onToggleSelectGroup = {
-                                                val uris = sectionItems.mapTo(HashSet()) { it.second.uri }
-                                                selectedMediaUris = if (allSectionSelected) {
-                                                    selectedMediaUris - uris
+                                items(
+                                    count = rows.size,
+                                    key = { rIdx -> "person_row_${sectionIndex}_${rows[rIdx].first().uri}" },
+                                    contentType = { rIdx ->
+                                        val rowSize = rows[rIdx].size
+                                        if (isTrueMosaic) "person_mosaic_quilt_$rowSize" else "person_masonry_row_$rowSize"
+                                    }
+                                ) { rowIndex ->
+                                    val rowItems = rows[rowIndex]
+                                    if (isTrueMosaic) {
+                                        TrueMosaicRow(
+                                            items = rowItems,
+                                            containerWidth = containerWidth,
+                                            columns = cols,
+                                            blockIndex = rowIndex,
+                                            isLastRowInGroup = (rowIndex == rows.lastIndex),
+                                            selectedUris = selectedMediaUris,
+                                            dragSelectionController = slideSelectionController,
+                                            onLongPress = { item -> selectedMediaUris = selectedMediaUris + item.uri },
+                                            onToggleSelection = { item ->
+                                                selectedMediaUris = if (item.uri in selectedMediaUris) {
+                                                    selectedMediaUris - item.uri
                                                 } else {
-                                                    selectedMediaUris + uris
+                                                    selectedMediaUris + item.uri
                                                 }
                                             },
-                                            modifier = Modifier
-                                                .padding(horizontal = 4.dp, vertical = 4.dp)
-                                                .testTag("person_detail_group_header_$sectionIndex")
+                                            onOpen = { item -> onOpenPhoto(item, orderedMedia) }
                                         )
-                                    }
-                                    items(
-                                        count = rowChunks.size,
-                                        key = { rIdx -> "person_sec_${sectionIndex}_row_${rowChunks[rIdx].first().uri}" },
-                                        contentType = { rIdx ->
-                                            val rowSize = rowChunks[rIdx].size
-                                            if (isTrueMosaic) "mosaic_quilt_$rowSize" else "photo_row_$rowSize"
-                                        }
-                                    ) { rowIndex ->
-                                        if (isTrueMosaic) {
-                                            TrueMosaicRow(
-                                                items = rowChunks[rowIndex],
-                                                containerWidth = containerWidth,
-                                                columns = detailCols,
-                                                blockIndex = rowIndex,
-                                                isLastRowInGroup = (rowIndex == rowChunks.lastIndex),
-                                                selectedUris = selectedMediaUris,
-                                                dragSelectionController = slideSelectionController,
-                                                onLongPress = rowOnLongPress,
-                                                onToggleSelection = rowOnToggleSelection,
-                                                onOpen = rowOnOpen
-                                            )
-                                        } else {
-                                            JustifiedMosaicRow(
-                                                items = rowChunks[rowIndex],
-                                                containerWidth = containerWidth,
-                                                rowIndex = rowIndex,
-                                                isSquare = false,
-                                                selectedUris = selectedMediaUris,
-                                                dragSelectionController = slideSelectionController,
-                                                onLongPress = rowOnLongPress,
-                                                onToggleSelection = rowOnToggleSelection,
-                                                onOpen = rowOnOpen
-                                            )
-                                        }
+                                    } else {
+                                        JustifiedMosaicRow(
+                                            items = rowItems,
+                                            containerWidth = containerWidth,
+                                            rowIndex = rowIndex,
+                                            isSquare = false,
+                                            selectedUris = selectedMediaUris,
+                                            dragSelectionController = slideSelectionController,
+                                            onLongPress = { item -> selectedMediaUris = selectedMediaUris + item.uri },
+                                            onToggleSelection = { item ->
+                                                selectedMediaUris = if (item.uri in selectedMediaUris) {
+                                                    selectedMediaUris - item.uri
+                                                } else {
+                                                    selectedMediaUris + item.uri
+                                                }
+                                            },
+                                            onOpen = { item -> onOpenPhoto(item, orderedMedia) }
+                                        )
                                     }
                                 }
                             }
                         }
                         HomeFastScrollbar(
-                            listState = mosaicListState,
+                            listState = rowListState,
                             topContentPadding = 4.dp,
                             bottomContentPadding = bottomClearance + 12.dp,
                             thumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            sections = detailRowFastScrollSections
+                            sections = rowFastScrollSections
                         )
                     } else {
                         LazyVerticalGrid(
@@ -2228,7 +2292,7 @@ private fun PersonDetailView(
             visible = showBackToTop,
             onClick = {
                 scope.launch {
-                    if (useHomeRowLayout) mosaicListState.scrollToItem(0)
+                    if (useHomeRows) rowListState.scrollToItem(0)
                     else gridState.scrollToItem(0)
                 }
             },
@@ -2360,7 +2424,7 @@ private fun PersonDetailView(
                             showFolderPickerDialog = false
                         }
                     )
-                    availableFolders.take(24).forEach { (folder, count) ->
+                    availableFolders.forEach { (folder, count) ->
                         PeopleMinimalPill(
                             label = "$folder ($count)",
                             selected = selectedFolderFilter == folder,
@@ -2427,7 +2491,7 @@ private fun PersonDetailView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        orderedOtherPeople.take(36).forEach { other ->
+                        orderedOtherPeople.forEach { other ->
                             val isSelected = other.id in selectedCoPersonIds
                             val baseName = other.displayName.ifBlank { if (other.isMe) "Me" else "Unnamed" }
                             val sharedCount = coCountById[other.id]
@@ -2466,17 +2530,89 @@ private fun PersonDetailView(
     }
 
     actionFace?.let { face ->
+        val mediaItem = photoByUri[face.mediaUri]
+        val isCurrentCover = person.portraitUri == face.mediaUri && person.portraitFaceIndex == face.faceIndex
+        val dateText = remember(mediaItem?.dateTakenMillis, mediaItem?.dateAddedSeconds) {
+            val ts = mediaItem?.dateTakenMillis?.takeIf { it > 0L }
+                ?: mediaItem?.dateAddedSeconds?.takeIf { it > 0L }?.times(1000L)
+                ?: 0L
+            if (ts > 0L) SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ts)) else ""
+        }
         AlertDialog(
             onDismissRequest = { actionFace = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("Photo options", style = MaterialTheme.typography.titleMedium) },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PeopleFaceThumbnail(
+                        mediaUri = face.mediaUri,
+                        faceIndex = face.faceIndex,
+                        engineId = face.engineId,
+                        bounds = android.graphics.RectF(face.boxLeft, face.boxTop, face.boxRight, face.boxBottom),
+                        fallbackText = person.displayName,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (detailTab == PersonDetailTab.FACES) "Face options" else "Photo options",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val subtitle = listOfNotNull(
+                            if (isCurrentCover) "Current cover" else null,
+                            dateText.ifBlank { null },
+                            mediaItem?.name?.ifBlank { null }
+                        ).joinToString(" · ")
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (mediaItem != null) {
+                        PeopleMinimalPill(
+                            label = "Open photo",
+                            onClick = {
+                                actionFace = null
+                                onOpenPhoto(mediaItem, orderedMedia)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     PeopleMinimalPill(
-                        label = "Set as cover",
+                        label = if (isCurrentCover) "Current cover" else "Set as cover",
+                        selected = isCurrentCover,
                         onClick = {
                             actionFace = null
-                            onSetCover(face)
+                            if (!isCurrentCover) onSetCover(face)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    PeopleMinimalPill(
+                        label = "Move to another person",
+                        onClick = {
+                            actionFace = null
+                            onBulkMoveFaces(listOf(face.mediaUri to face.faceIndex))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    PeopleMinimalPill(
+                        label = "Split into new person",
+                        onClick = {
+                            actionFace = null
+                            onBulkSplitFaces(listOf(face.mediaUri to face.faceIndex))
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -2616,7 +2752,14 @@ private fun PersonDetailMediaTile(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val meta = listOf(dateText, folderText).filter { it.isNotBlank() }.joinToString(" · ")
+                    val isCurrentCover = detailTab == PersonDetailTab.FACES &&
+                        person.portraitUri == face.mediaUri &&
+                        person.portraitFaceIndex == face.faceIndex
+                    val meta = listOfNotNull(
+                        if (isCurrentCover) "Cover" else null,
+                        dateText.ifBlank { null },
+                        folderText.ifBlank { null }
+                    ).joinToString(" · ")
                     if (meta.isNotBlank()) {
                         Text(
                             text = meta,
@@ -2736,17 +2879,46 @@ private fun PersonDetailMediaTile(
                         .size(22.dp)
                 ) {}
             } else {
-                IconButton(
-                    onClick = onOpenAction,
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    contentColor = Color.White,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(28.dp)
+                        .padding(5.dp)
+                        .size(26.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = "Photo options",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(16.dp)
+                    IconButton(
+                        onClick = onOpenAction,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = if (detailTab == PersonDetailTab.FACES) "Face options" else "Photo options",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+            if (detailTab == PersonDetailTab.FACES &&
+                !isSelected &&
+                person.portraitUri == face.mediaUri &&
+                person.portraitFaceIndex == face.faceIndex
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.58f),
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(5.dp)
+                ) {
+                    Text(
+                        text = "Cover",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -3099,7 +3271,7 @@ private fun ManageRelationsDialog(
                 } else {
                     Text("Related to", style = MaterialTheme.typography.labelMedium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(candidates.take(15), key = { it.id }) { other ->
+                        items(candidates, key = { it.id }) { other ->
                             val label = when {
                                 other.isMe -> if (other.displayName.isNotBlank()) "${other.displayName} (Me)" else "Me"
                                 other.displayName.isNotBlank() -> other.displayName
@@ -3301,80 +3473,4 @@ private fun RenamePersonDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-@Composable
-private fun HistoryEntryPreview(
-    entry: CorrectionEntry,
-    modifier: Modifier = Modifier
-) {
-    val primaryUri = entry.previewMediaUri
-    val secondaryUri = entry.secondaryPreviewMediaUri
-    when {
-        primaryUri != null && secondaryUri != null -> {
-            Box(
-                modifier = modifier.size(width = 52.dp, height = 38.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                PeopleFaceThumbnail(
-                    mediaUri = secondaryUri,
-                    faceIndex = entry.secondaryPreviewFaceIndex,
-                    engineId = entry.engineId,
-                    bounds = entry.secondaryPreviewBounds,
-                    fallbackText = entry.description,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape)
-                )
-                PeopleFaceThumbnail(
-                    mediaUri = primaryUri,
-                    faceIndex = entry.previewFaceIndex,
-                    engineId = entry.engineId,
-                    bounds = entry.previewBounds,
-                    fallbackText = entry.description,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape)
-                )
-            }
-        }
-        primaryUri != null -> {
-            PeopleFaceThumbnail(
-                mediaUri = primaryUri,
-                faceIndex = entry.previewFaceIndex,
-                engineId = entry.engineId,
-                bounds = entry.previewBounds,
-                fallbackText = entry.description,
-                modifier = modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-            )
-        }
-        else -> {
-            val icon = when (entry.actionType) {
-                "merge" -> Icons.Outlined.CompareArrows
-                "rename" -> Icons.Outlined.Edit
-                "assign_face" -> Icons.Outlined.Person
-                "remove_face" -> Icons.Outlined.Face
-                else -> Icons.Outlined.History
-            }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = modifier.size(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-    }
 }
