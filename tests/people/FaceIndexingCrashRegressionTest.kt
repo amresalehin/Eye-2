@@ -1,10 +1,15 @@
 package com.amresalehin.emregallery.people.data
 
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.RectF
+import com.amresalehin.emregallery.people.engine.BuffaloLFaceEngine
 import com.amresalehin.emregallery.people.engine.RawFaceDetection
 import com.amresalehin.emregallery.people.engine.YoloFaceConstants
+import com.amresalehin.emregallery.people.engine.YoloFaceModelManager
 import com.amresalehin.emregallery.people.engine.YoloFacePipeline
+import java.io.File
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -13,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -101,5 +107,80 @@ class FaceIndexingCrashRegressionTest {
             cropped.recycle()
             source.recycle()
         }
+    }
+
+    @Test
+    fun estimateSimilarityMatrix_withNaNOrInfiniteLandmarks_returnsNull() {
+        val validDst = arrayOf(
+            PointF(38.2946f, 51.6963f),
+            PointF(73.5318f, 51.5014f),
+            PointF(56.0252f, 71.7366f),
+            PointF(41.5493f, 92.3655f),
+            PointF(70.7299f, 92.2041f),
+        )
+        val nanSrc = arrayOf(
+            PointF(Float.NaN, 50f),
+            PointF(70f, 50f),
+            PointF(55f, 70f),
+            PointF(40f, 90f),
+            PointF(70f, 90f),
+        )
+        val infSrc = arrayOf(
+            PointF(Float.POSITIVE_INFINITY, 50f),
+            PointF(70f, 50f),
+            PointF(55f, 70f),
+            PointF(40f, 90f),
+            PointF(70f, 90f),
+        )
+
+        assertNull("NaN landmarks must return null matrix", YoloFacePipeline.estimateSimilarityMatrix(nanSrc, validDst))
+        assertNull("Infinite landmarks must return null matrix", YoloFacePipeline.estimateSimilarityMatrix(infSrc, validDst))
+    }
+
+    @Test
+    fun flattenFloatOutput_handlesNested3DFloatArraysWithoutBoxing() {
+        val nested = arrayOf(
+            arrayOf(
+                floatArrayOf(1f, 2f, 3f),
+                floatArrayOf(4f, 5f),
+            ),
+            arrayOf(
+                floatArrayOf(6f),
+            ),
+        )
+        val flat = YoloFacePipeline.flattenFloatOutput(nested)
+        assertNotNull(flat)
+        assertArrayEquals(floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f), flat, 0.0001f)
+    }
+
+    @Test
+    fun verifyModelIntegrity_rejectsMissingOrCorruptFiles() {
+        val context = RuntimeEnvironment.getApplication()
+        YoloFaceModelManager.deleteModels(context)
+
+        assertFalse("Missing model files must fail integrity check", YoloFaceModelManager.verifyModelIntegrity(context))
+
+        val dir = YoloFaceModelManager.getModelDir(context)
+        dir.mkdirs()
+        YoloFaceModelManager.getDetectorFile(context).writeBytes(ByteArray(1024) { 0x11 })
+        YoloFaceModelManager.getEmbedderFile(context).writeBytes(ByteArray(1024) { 0x22 })
+
+        assertFalse("Corrupt model files must fail SHA-256 integrity check", YoloFaceModelManager.verifyModelIntegrity(context))
+        YoloFaceModelManager.deleteModels(context)
+    }
+
+    @Test
+    fun buffaloIsModelInstalled_rejectsTruncatedFiles() {
+        val context = RuntimeEnvironment.getApplication()
+        val dir = BuffaloLFaceEngine.getModelDir(context)
+        dir.deleteRecursively()
+        dir.mkdirs()
+
+        // 2 MB each — previously passed the old 1 MB threshold, must now be rejected
+        File(dir, "det_10g.onnx").writeBytes(ByteArray(2 * 1024 * 1024))
+        File(dir, "w600k_r50.onnx").writeBytes(ByteArray(2 * 1024 * 1024))
+
+        assertFalse("Truncated 2 MB Buffalo_L files must not pass isModelInstalled", BuffaloLFaceEngine.isModelInstalled(context))
+        dir.deleteRecursively()
     }
 }

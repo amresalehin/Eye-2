@@ -19,8 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import ai.onnxruntime.OnnxValue
 import java.io.Closeable
 import java.nio.FloatBuffer
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -231,6 +235,9 @@ class YoloFacePipeline(context: Context) : FaceEngine {
     override val modelVersion: String = YoloFaceConstants.MODEL_VERSION
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val sessionLock = ReentrantReadWriteLock()
+    @Volatile
+    private var isClosed: Boolean = false
     private val detectorSession: OrtSession
     private val embedderSession: OrtSession
     private val detectorInputName: String
@@ -238,6 +245,9 @@ class YoloFacePipeline(context: Context) : FaceEngine {
     private val embedderIsNchw: Boolean
 
     init {
+        check(YoloFaceModelManager.verifyModelIntegrity(appContext)) {
+            "YOLO face model files are missing or corrupted. Please re-download the face models."
+        }
         var det: OrtSession? = null
         var emb: OrtSession? = null
         try {
@@ -371,34 +381,46 @@ class YoloFacePipeline(context: Context) : FaceEngine {
 
         val shape = longArrayOf(1, 3, inputSize.toLong(), inputSize.toLong())
         val detections = ArrayList<RawFaceDetection>()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(inputData), shape).use { tensor ->
-            detectorSession.run(mapOf(detectorInputName to tensor)).use { result ->
-                val raw = flattenFloatOutput(result[0].value) ?: return emptyList()
-                val rowLen = 16
-                val rows = raw.size / rowLen
-                for (r in 0 until rows) {
-                    val base = r * rowLen
-                    val score = raw[base + 4] * raw[base + 15]
-                    if (!score.isFinite() || score < minScore) continue
-
-                    val cx = raw[base]
-                    val cy = raw[base + 1]
-                    val w = raw[base + 2]
-                    val h = raw[base + 3]
-                    val cl = (((cx - w / 2f) - padX) / scale / bitmap.width).coerceIn(0f, 1f)
-                    val ct = (((cy - h / 2f) - padY) / scale / bitmap.height).coerceIn(0f, 1f)
-                    val cr = (((cx + w / 2f) - padX) / scale / bitmap.width).coerceIn(0f, 1f)
-                    val cb = (((cy + h / 2f) - padY) / scale / bitmap.height).coerceIn(0f, 1f)
-                    if (cr - cl <= 0.01f || cb - ct <= 0.01f) continue
-
-                    val landmarks = List(5) { k ->
-                        val lx = ((raw[base + 5 + k * 2] - padX) / scale / bitmap.width).coerceIn(0f, 1f)
-                        val ly = ((raw[base + 6 + k * 2] - padY) / scale / bitmap.height).coerceIn(0f, 1f)
-                        PointF(lx, ly)
-                    }
-                    detections.add(RawFaceDetection(cl, ct, cr, cb, score, landmarks))
+        val raw = sessionLock.read {
+            if (isClosed) return emptyList()
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(inputData), shape).use { tensor ->
+                detectorSession.run(mapOf(detectorInputName to tensor)).use { result ->
+                    extractFloatArray(result[0])
                 }
             }
+        } ?: return emptyList()
+        val rowLen = 16
+        val rows = raw.size / rowLen
+        for (r in 0 until rows) {
+            val base = r * rowLen
+            val score = raw[base + 4] * raw[base + 15]
+            if (!score.isFinite() || score < minScore) continue
+
+            val cx = raw[base]
+            val cy = raw[base + 1]
+            val w = raw[base + 2]
+            val h = raw[base + 3]
+            if (!cx.isFinite() || !cy.isFinite() || !w.isFinite() || !h.isFinite()) continue
+            val cl = (((cx - w / 2f) - padX) / scale / bitmap.width).coerceIn(0f, 1f)
+            val ct = (((cy - h / 2f) - padY) / scale / bitmap.height).coerceIn(0f, 1f)
+            val cr = (((cx + w / 2f) - padX) / scale / bitmap.width).coerceIn(0f, 1f)
+            val cb = (((cy + h / 2f) - padY) / scale / bitmap.height).coerceIn(0f, 1f)
+            if (cr - cl <= 0.01f || cb - ct <= 0.01f) continue
+
+            var landmarksValid = true
+            val landmarks = ArrayList<PointF>(5)
+            for (k in 0 until 5) {
+                val rawLx = raw[base + 5 + k * 2]
+                val rawLy = raw[base + 6 + k * 2]
+                if (!rawLx.isFinite() || !rawLy.isFinite()) {
+                    landmarksValid = false
+                    break
+                }
+                val lx = ((rawLx - padX) / scale / bitmap.width).coerceIn(0f, 1f)
+                val ly = ((rawLy - padY) / scale / bitmap.height).coerceIn(0f, 1f)
+                landmarks.add(PointF(lx, ly))
+            }
+            detections.add(RawFaceDetection(cl, ct, cr, cb, score, if (landmarksValid) landmarks else emptyList()))
         }
 
         return greedyNms(detections, YoloFaceConstants.IOU_THRESHOLD)
@@ -433,18 +455,25 @@ class YoloFacePipeline(context: Context) : FaceEngine {
             longArrayOf(1, size.toLong(), size.toLong(), 3)
         }
 
-        return OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { tensor ->
-            embedderSession.run(mapOf(embedderInputName to tensor)).use { result ->
-                val vec = flattenFloatOutput(result[0].value) ?: return null
-                if (vec.isEmpty() || vec.any { !it.isFinite() }) return null
-                l2Normalize(vec)
+        val vec = sessionLock.read {
+            if (isClosed) return null
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { tensor ->
+                embedderSession.run(mapOf(embedderInputName to tensor)).use { result ->
+                    extractFloatArray(result[0])
+                }
             }
-        }
+        } ?: return null
+        if (vec.isEmpty() || vec.any { !it.isFinite() }) return null
+        return l2Normalize(vec)
     }
 
     override fun close() {
-        runCatching { detectorSession.close() }
-        runCatching { embedderSession.close() }
+        sessionLock.write {
+            if (isClosed) return
+            isClosed = true
+            runCatching { detectorSession.close() }
+            runCatching { embedderSession.close() }
+        }
     }
 
     companion object {
@@ -463,21 +492,21 @@ class YoloFacePipeline(context: Context) : FaceEngine {
         internal fun createSafeSessionOptions(context: Context, largeModel: Boolean = false): OrtSession.SessionOptions {
             val constrained = isConstrainedDevice(context)
             val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-            val intraThreads = if (constrained) {
+            val intraThreads = if (constrained || largeModel) {
                 min(2, max(1, cores / 2))
             } else {
-                max(1, min(4, cores / 2))
+                max(1, min(3, cores / 2))
             }
             return OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(intraThreads)
                 setInterOpNumThreads(1)
-                if (constrained || largeModel) {
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-                    setMemoryPatternOptimization(false)
-                    setCPUArenaAllocator(false)
-                } else {
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                }
+                // Always disable ONNX Runtime's CPU Arena Allocator and memory pattern optimization
+                // for background face indexing: the arena retains power-of-2 native slabs across
+                // photos and can trigger Android LMK SIGKILL even on 4-6 GB devices.
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+                setMemoryPatternOptimization(false)
+                setCPUArenaAllocator(false)
+                runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
             }
         }
 
@@ -532,8 +561,13 @@ class YoloFacePipeline(context: Context) : FaceEngine {
             val n = src.size.toDouble()
             var sx = 0.0; var sy = 0.0; var dx = 0.0; var dy = 0.0
             for (i in src.indices) {
-                sx += src[i].x; sy += src[i].y
-                dx += dst[i].x; dy += dst[i].y
+                val px = src[i].x
+                val py = src[i].y
+                val qx = dst[i].x
+                val qy = dst[i].y
+                if (!px.isFinite() || !py.isFinite() || !qx.isFinite() || !qy.isFinite()) return null
+                sx += px; sy += py
+                dx += qx; dy += qy
             }
             sx /= n; sy /= n; dx /= n; dy /= n
 
@@ -549,11 +583,12 @@ class YoloFacePipeline(context: Context) : FaceEngine {
                 a += xs * xd + ys * yd
                 b += xs * yd - ys * xd
             }
-            if (srcVar < 1e-6) return null
+            if (!srcVar.isFinite() || srcVar < 1e-6) return null
             val sCos = (a / srcVar).toFloat()
             val sSin = (b / srcVar).toFloat()
             val tx = (dx - (sCos * sx - sSin * sy)).toFloat()
             val ty = (dy - (sSin * sx + sCos * sy)).toFloat()
+            if (!sCos.isFinite() || !sSin.isFinite() || !tx.isFinite() || !ty.isFinite()) return null
 
             return Matrix().apply {
                 setValues(floatArrayOf(sCos, -sSin, tx, sSin, sCos, ty, 0f, 0f, 1f))
@@ -648,18 +683,47 @@ class YoloFacePipeline(context: Context) : FaceEngine {
             return FloatArray(vec.size) { vec[it] / norm }
         }
 
+        internal fun extractFloatArray(onnxValue: OnnxValue?): FloatArray? {
+            if (onnxValue == null) return null
+            if (onnxValue is OnnxTensor) {
+                val buf = runCatching { onnxValue.floatBuffer }.getOrNull()
+                if (buf != null) {
+                    val view = buf.duplicate()
+                    view.rewind()
+                    val out = FloatArray(view.remaining())
+                    view.get(out)
+                    return out
+                }
+            }
+            return flattenFloatOutput(runCatching { onnxValue.value }.getOrNull())
+        }
+
         internal fun flattenFloatOutput(value: Any?): FloatArray? = when (value) {
             is FloatArray -> value
             is Array<*> -> {
-                val out = ArrayList<Float>()
-                fun collect(node: Any?) {
+                fun countFloats(node: Any?): Int = when (node) {
+                    is FloatArray -> node.size
+                    is Array<*> -> {
+                        var sum = 0
+                        for (child in node) sum += countFloats(child)
+                        sum
+                    }
+                    else -> 0
+                }
+                val total = countFloats(value)
+                val out = FloatArray(total)
+                var offset = 0
+                fun copyInto(node: Any?) {
                     when (node) {
-                        is FloatArray -> for (f in node) out.add(f)
-                        is Array<*> -> for (child in node) collect(child)
+                        is FloatArray -> {
+                            System.arraycopy(node, 0, out, offset, node.size)
+                            offset += node.size
+                        }
+                        is Array<*> -> for (child in node) copyInto(child)
                     }
                 }
-                collect(value)
-                out.toFloatArray()
+                copyInto(value)
+                out
             }
             else -> null
         }

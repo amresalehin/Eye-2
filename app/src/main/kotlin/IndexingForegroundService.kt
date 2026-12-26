@@ -280,8 +280,18 @@ class IndexingForegroundService : Service() {
             else -> return START_NOT_STICKY
         }
         val title = taskDisplayName(taskKey)
-        val initialNotification = buildAggregateNotificationOrNull()
-            ?: buildNotification(title, "Starting…", 0, 0, paused = false)
+        val initialNotification = runCatching {
+            buildAggregateNotificationOrNull()
+                ?: buildNotification(title, "Starting…", 0, 0, paused = false)
+        }.getOrElse {
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_app_logo)
+                .setContentTitle(title)
+                .setContentText("Starting…")
+                .setOngoing(true)
+                .setSilent(true)
+                .build()
+        }
         try {
             startForegroundCompat(initialNotification)
         } catch (e: Exception) {
@@ -1880,10 +1890,17 @@ class IndexingForegroundService : Service() {
     private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // On-device ML indexing is compute, not data transfer: use specialUse on Android 14+
-            // (no 6h dataSync cap); fall back to dataSync where specialUse does not exist.
-            val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            startForeground(NOTIFICATION_ID, notification, type)
+            // (no 6h dataSync cap); fall back to dataSync where specialUse does not exist or is denied.
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } catch (e: SecurityException) {
+                    android.util.Log.w("IndexingService", "specialUse FGS rejected; falling back to dataSync", e)
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }
         } else startForeground(NOTIFICATION_ID, notification)
     }
 

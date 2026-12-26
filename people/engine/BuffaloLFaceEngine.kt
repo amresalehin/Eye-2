@@ -18,7 +18,10 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.FloatBuffer
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.zip.ZipInputStream
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.max
 import kotlin.math.min
 
@@ -34,12 +37,18 @@ class BuffaloLFaceEngine(context: Context) : FaceEngine {
     override val modelVersion: String = MODEL_VERSION
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
+    private val sessionLock = ReentrantReadWriteLock()
+    @Volatile
+    private var isClosed: Boolean = false
     private val detectorSession: OrtSession
     private val recognitionSession: OrtSession
     private val detectorInputName: String
     private val recognitionInputName: String
 
     init {
+        check(isModelInstalled(appContext)) {
+            "Buffalo-L face model files are missing or incomplete. Please re-download Buffalo-L."
+        }
         val dir = getModelDir(appContext)
         var det: OrtSession? = null
         var rec: OrtSession? = null
@@ -160,17 +169,22 @@ class BuffaloLFaceEngine(context: Context) : FaceEngine {
 
         val shape = longArrayOf(1, 3, DETECT_SIZE.toLong(), DETECT_SIZE.toLong())
         val outputs = ArrayList<Output>()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { tensor ->
-            detectorSession.run(mapOf(detectorInputName to tensor)).use { result ->
-                for (name in detectorSession.outputNames) {
-                    val value = result.get(name).orElse(null)?.value ?: continue
-                    val flat = YoloFacePipeline.flattenFloatOutput(value) ?: continue
-                    val infoShape = (detectorSession.outputInfo[name]?.info as? ai.onnxruntime.TensorInfo)?.shape
-                    val lastDim = infoShape?.lastOrNull()?.toInt() ?: 1
-                    outputs.add(Output(flat, lastDim))
+        val ran = sessionLock.read {
+            if (isClosed) return emptyList()
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { tensor ->
+                detectorSession.run(mapOf(detectorInputName to tensor)).use { result ->
+                    for (name in detectorSession.outputNames) {
+                        val onnxVal = result.get(name).orElse(null) ?: continue
+                        val flat = YoloFacePipeline.extractFloatArray(onnxVal) ?: continue
+                        val infoShape = (detectorSession.outputInfo[name]?.info as? ai.onnxruntime.TensorInfo)?.shape
+                        val lastDim = infoShape?.lastOrNull()?.toInt() ?: 1
+                        outputs.add(Output(flat, lastDim))
+                    }
                 }
             }
+            true
         }
+        if (!ran) return emptyList()
 
         val candidates = ArrayList<RawFaceDetection>()
         for (stride in STRIDES) {
@@ -191,20 +205,33 @@ class BuffaloLFaceEngine(context: Context) : FaceEngine {
                 val cx = (cell % grid) * stride.toFloat()
                 val cy = (cell / grid) * stride.toFloat()
                 val bo = i * 4
-                val l = ((cx - boxes[bo] * stride) / scale / bitmap.width).coerceIn(0f, 1f)
-                val t = ((cy - boxes[bo + 1] * stride) / scale / bitmap.height).coerceIn(0f, 1f)
-                val r = ((cx + boxes[bo + 2] * stride) / scale / bitmap.width).coerceIn(0f, 1f)
-                val b = ((cy + boxes[bo + 3] * stride) / scale / bitmap.height).coerceIn(0f, 1f)
+                val bl = boxes[bo]; val bt = boxes[bo + 1]; val br = boxes[bo + 2]; val bb = boxes[bo + 3]
+                if (!bl.isFinite() || !bt.isFinite() || !br.isFinite() || !bb.isFinite()) continue
+                val l = ((cx - bl * stride) / scale / bitmap.width).coerceIn(0f, 1f)
+                val t = ((cy - bt * stride) / scale / bitmap.height).coerceIn(0f, 1f)
+                val r = ((cx + br * stride) / scale / bitmap.width).coerceIn(0f, 1f)
+                val b = ((cy + bb * stride) / scale / bitmap.height).coerceIn(0f, 1f)
                 if (r - l <= 0.01f || b - t <= 0.01f) continue
 
                 val landmarks = if (kps != null && i * 10 + 9 < kps.size) {
                     val ko = i * 10
-                    List(5) { k ->
-                        PointF(
-                            ((cx + kps[ko + k * 2] * stride) / scale / bitmap.width).coerceIn(0f, 1f),
-                            ((cy + kps[ko + k * 2 + 1] * stride) / scale / bitmap.height).coerceIn(0f, 1f)
+                    var valid = true
+                    val pts = ArrayList<PointF>(5)
+                    for (k in 0 until 5) {
+                        val kx = kps[ko + k * 2]
+                        val ky = kps[ko + k * 2 + 1]
+                        if (!kx.isFinite() || !ky.isFinite()) {
+                            valid = false
+                            break
+                        }
+                        pts.add(
+                            PointF(
+                                ((cx + kx * stride) / scale / bitmap.width).coerceIn(0f, 1f),
+                                ((cy + ky * stride) / scale / bitmap.height).coerceIn(0f, 1f)
+                            )
                         )
                     }
+                    if (valid) pts else emptyList()
                 } else emptyList()
 
                 candidates.add(RawFaceDetection(l, t, r, b, score, landmarks))
@@ -216,13 +243,16 @@ class BuffaloLFaceEngine(context: Context) : FaceEngine {
     private fun inferEmbedding(face112: Bitmap): FloatArray? {
         val input = chwTensor(face112, RECOGNITION_SIZE, mean = 127.5f, std = 127.5f)
         val shape = longArrayOf(1, 3, RECOGNITION_SIZE.toLong(), RECOGNITION_SIZE.toLong())
-        return OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { tensor ->
-            recognitionSession.run(mapOf(recognitionInputName to tensor)).use { result ->
-                val vec = YoloFacePipeline.flattenFloatOutput(result[0].value) ?: return null
-                if (vec.size != EMBEDDING_DIMENSION || vec.any { !it.isFinite() }) return null
-                YoloFacePipeline.l2Normalize(vec)
+        val vec = sessionLock.read {
+            if (isClosed) return null
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape).use { tensor ->
+                recognitionSession.run(mapOf(recognitionInputName to tensor)).use { result ->
+                    YoloFacePipeline.extractFloatArray(result[0])
+                }
             }
-        }
+        } ?: return null
+        if (vec.size != EMBEDDING_DIMENSION || vec.any { !it.isFinite() }) return null
+        return YoloFacePipeline.l2Normalize(vec)
     }
 
     private fun chwTensor(bitmap: Bitmap, size: Int, mean: Float, std: Float): FloatArray {
@@ -240,8 +270,12 @@ class BuffaloLFaceEngine(context: Context) : FaceEngine {
     }
 
     override fun close() {
-        runCatching { detectorSession.close() }
-        runCatching { recognitionSession.close() }
+        sessionLock.write {
+            if (isClosed) return
+            isClosed = true
+            runCatching { detectorSession.close() }
+            runCatching { recognitionSession.close() }
+        }
     }
 
     companion object {
@@ -264,11 +298,15 @@ class BuffaloLFaceEngine(context: Context) : FaceEngine {
 
         fun getModelDir(context: Context): File = File(context.filesDir, "face-models/buffalo_l")
 
+        private const val MIN_DETECTOR_BYTES = 10L * 1024L * 1024L
+        private const val MIN_RECOGNITION_BYTES = 100L * 1024L * 1024L
+
         fun isModelInstalled(context: Context): Boolean {
             val dir = getModelDir(context)
-            return REQUIRED_MODELS.all { name ->
-                dir.resolve(name).let { it.isFile && it.length() > 1024 * 1024 }
-            }
+            val det = dir.resolve(DETECTOR_FILE)
+            val rec = dir.resolve(RECOGNITION_FILE)
+            return det.isFile && det.canRead() && det.length() >= MIN_DETECTOR_BYTES &&
+                rec.isFile && rec.canRead() && rec.length() >= MIN_RECOGNITION_BYTES
         }
 
         fun deleteModels(context: Context) {

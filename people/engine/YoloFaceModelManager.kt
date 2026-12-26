@@ -52,7 +52,34 @@ object YoloFaceModelManager {
 
     fun getEmbedderFile(context: Context): File = File(getModelDir(context), YoloFaceConstants.EMBEDDER_FILENAME)
 
+    private val verifiedFileCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
     fun isInstalled(context: Context): Boolean = getModelState(context) == YoloModelState.INSTALLED_AND_VALID
+
+    /**
+     * Verifies both YOLO ONNX files exist, meet minimum size, and match their SHA-256 checksums
+     * before passing them to native ONNX Runtime (prevents native SIGABRT on corrupt/partial files).
+     * Caches verified (length, lastModified) tuples in memory so hashing only runs once per file version.
+     */
+    fun verifyModelIntegrity(context: Context): Boolean {
+        val dir = getModelDir(context)
+        if (!dir.exists()) return false
+        for (artifact in REQUIRED_ARTIFACTS) {
+            val file = File(dir, artifact.filename)
+            if (!file.isFile || !file.canRead() || file.length() < artifact.expectedMinBytes) {
+                return false
+            }
+            val sig = file.length() to file.lastModified()
+            if (verifiedFileCache[file.absolutePath] == sig) continue
+            val actualHash = runCatching { computeSha256(file) }.getOrNull() ?: return false
+            if (!actualHash.equals(artifact.sha256Hex, ignoreCase = true)) {
+                verifiedFileCache.remove(file.absolutePath)
+                return false
+            }
+            verifiedFileCache[file.absolutePath] = sig
+        }
+        return true
+    }
 
     fun getModelState(context: Context): YoloModelState {
         val dir = getModelDir(context)
@@ -70,6 +97,7 @@ object YoloFaceModelManager {
     }
 
     fun deleteModels(context: Context) {
+        verifiedFileCache.clear()
         getModelDir(context).deleteRecursively()
     }
 
