@@ -190,6 +190,7 @@ private data class PeopleNavBarItem(
     val icon: ImageVector,
     val selected: Boolean,
     val badgeCount: Int = 0,
+    val showBadgeDot: Boolean = false,
     val testTag: String,
     val onClick: () -> Unit
 )
@@ -265,11 +266,15 @@ private fun PeopleCapsuleBottomNavigationBar(
                                 .width(if (item.selected) 52.dp else 36.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (item.badgeCount > 0) {
+                                if (item.showBadgeDot || item.badgeCount > 0) {
                                     BadgedBox(
                                         badge = {
-                                            Badge {
-                                                Text(item.badgeCount.coerceAtMost(99).toString())
+                                            if (item.showBadgeDot && item.badgeCount <= 0) {
+                                                Badge(modifier = Modifier.size(8.dp))
+                                            } else {
+                                                Badge {
+                                                    Text(item.badgeCount.coerceAtMost(99).toString())
+                                                }
                                             }
                                         }
                                     ) {
@@ -333,10 +338,10 @@ internal fun PeopleFloatingNavigationBar(
                 icon = tab.icon,
                 selected = current == tab,
                 badgeCount = when (tab) {
-                    PeopleTab.MERGE -> mergeBadgeCount
                     PeopleTab.HIDDEN -> hiddenBadgeCount
                     else -> 0
                 },
+                showBadgeDot = tab == PeopleTab.MERGE && mergeBadgeCount > 0,
                 testTag = "people_nav_${tab.label.lowercase(Locale.ROOT)}",
                 onClick = { onSelect(tab) }
             )

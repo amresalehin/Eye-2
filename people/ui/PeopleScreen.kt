@@ -34,12 +34,12 @@ import com.amresalehin.emregallery.core.catalog.RandomSortOrder
 import com.amresalehin.emregallery.gallery.home.HomeViewOptionsBottomSheet
 import com.amresalehin.emregallery.core.media.ThumbnailUtils
 import com.amresalehin.emregallery.gallery.home.PrefetchUpcomingMediaThumbnails
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
-import com.amresalehin.emregallery.gallery.home.HomeFastStaggeredGridScrollbar
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyListState
+import com.amresalehin.emregallery.gallery.home.JustifiedMosaicRow
+import com.amresalehin.emregallery.gallery.home.TrueMosaicRow
+import com.amresalehin.emregallery.gallery.home.packTrueMosaicRows
+import com.amresalehin.emregallery.navigation.GalleryFloatingSnackbarHost
 import com.amresalehin.emregallery.gallery.home.SectionSelectAllHeader
 import com.amresalehin.emregallery.gallery.home.normalizeHomeGridStyle
 import com.amresalehin.emregallery.gallery.home.rememberGalleryFlingBehavior
@@ -116,7 +116,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -318,7 +317,7 @@ fun PeopleScreen(
         // Stage 2: load secondary tabs & merge suggestions without blocking first frame
         val secondary = withContext(Dispatchers.IO) {
             val hid = runCatching { store.loadHiddenPeople(activeEngineId) }.getOrDefault(emptyList())
-            val suggestions = runCatching { store.findMergeSuggestions(activeEngineId, limit = 10) }.getOrDefault(emptyList())
+            val suggestions = runCatching { store.findMergeSuggestions(activeEngineId) }.getOrDefault(emptyList())
             val history = runCatching { store.getRecentCorrections(activeEngineId, limit = 25) }.getOrDefault(emptyList())
             Triple(hid, suggestions, history)
         }
@@ -424,11 +423,9 @@ fun PeopleScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(
+            GalleryFloatingSnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = PEOPLE_FLOATING_BAR_CLEARANCE)
+                modifier = Modifier.padding(bottom = PEOPLE_FLOATING_BAR_CLEARANCE)
             )
         },
         containerColor = MaterialTheme.colorScheme.background
@@ -561,10 +558,10 @@ fun PeopleScreen(
                     hiddenCount = hiddenPeople.size,
                     mergeSuggestions = mergeSuggestions,
                     recentCorrections = recentCorrections,
-                    onUndoLast = {
+                    onUndoCorrection = { correctionId ->
                         scope.launch {
-                            val undone = withContext(Dispatchers.IO) { store.undoLastCorrection(activeEngineId) }
-                            if (undone != null) snackbarHostState.showSnackbar(undone)
+                            val undone = withContext(Dispatchers.IO) { store.undoCorrection(correctionId, activeEngineId) }
+                            if (undone != null) snackbarHostState.showSnackbar(undone, duration = SnackbarDuration.Short)
                         }
                     },
                     onAcceptMerge = { suggestion ->
@@ -749,6 +746,35 @@ private fun rememberAutoHideGridFilterRow(
 }
 
 @Composable
+private fun rememberAutoHideListFilterRow(
+    listState: LazyListState,
+    enabled: Boolean,
+    resetKey: Any? = Unit
+): Boolean {
+    var isVisible by remember(listState) { mutableStateOf(true) }
+    LaunchedEffect(listState, enabled, resetKey) {
+        isVisible = true
+        if (!enabled) return@LaunchedEffect
+        var prevIndex = listState.firstVisibleItemIndex
+        var prevOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
+        }.distinctUntilChanged().collect { (curIndex, curOffset, isScrolling) ->
+            isVisible = when {
+                curIndex == 0 && curOffset <= 12 -> true
+                !isScrolling -> isVisible
+                curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset + 24) -> false
+                curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset - 24) -> true
+                else -> isVisible
+            }
+            prevIndex = curIndex
+            prevOffset = curOffset
+        }
+    }
+    return isVisible
+}
+
+@Composable
 private fun PeopleGridView(
     activeTab: PeopleTab,
     onSelectTab: (PeopleTab) -> Unit,
@@ -761,7 +787,7 @@ private fun PeopleGridView(
     hiddenCount: Int,
     mergeSuggestions: List<MergeSuggestion>,
     recentCorrections: List<CorrectionEntry>,
-    onUndoLast: () -> Unit,
+    onUndoCorrection: (Long) -> Unit,
     onAcceptMerge: (MergeSuggestion) -> Unit,
     onDismissSuggestion: (MergeSuggestion) -> Unit,
     onBack: () -> Unit,
@@ -1137,15 +1163,18 @@ private fun PeopleGridView(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    HistoryEntryPreview(entry = entry)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = entry.description,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = dateFmt.format(Date(entry.createdAt)),
@@ -1153,13 +1182,11 @@ private fun PeopleGridView(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    if (isLatest) {
-                                        PeopleMinimalPill(
-                                            label = "Undo",
-                                            selected = true,
-                                            onClick = onUndoLast
-                                        )
-                                    }
+                                    PeopleMinimalPill(
+                                        label = "Undo",
+                                        selected = isLatest,
+                                        onClick = { onUndoCorrection(entry.id) }
+                                    )
                                 }
                             }
                         }
@@ -1481,7 +1508,7 @@ private fun PersonDetailView(
     onBulkSplitFaces: (List<Pair<String, Int>>) -> Unit
 ) {
     val gridState = rememberLazyGridState()
-    val staggeredGridState = rememberLazyStaggeredGridState()
+    val mosaicListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
     var showDetailViewOptions by remember { mutableStateOf(false) }
@@ -1490,24 +1517,33 @@ private fun PersonDetailView(
     var detailListView by remember(person.id) { mutableStateOf(false) }
     var detailSortOrder by remember(person.id) { mutableStateOf("date_taken_desc") }
     var detailGroupBy by remember(person.id) { mutableStateOf("month") }
-    val useStaggered = !detailListView && normalizeHomeGridStyle(detailGridStyle) == "mosaic"
-    val showBackToTop by remember(useStaggered, gridState, staggeredGridState) {
+    var detailTab by remember(person.id) { mutableStateOf(PersonDetailTab.PHOTOS) }
+    val normalizedDetailStyle = normalizeHomeGridStyle(detailGridStyle)
+    val useHomeRowLayout = detailTab == PersonDetailTab.PHOTOS &&
+        !detailListView &&
+        (normalizedDetailStyle == "mosaic" || normalizedDetailStyle == "masonry")
+    val showBackToTop by remember(useHomeRowLayout, gridState, mosaicListState) {
         derivedStateOf {
-            if (useStaggered) {
-                staggeredGridState.firstVisibleItemIndex > 4 || staggeredGridState.firstVisibleItemScrollOffset > 1200
+            if (useHomeRowLayout) {
+                mosaicListState.firstVisibleItemIndex > 2 || mosaicListState.firstVisibleItemScrollOffset > 1200
             } else {
                 gridState.firstVisibleItemIndex > 4 || gridState.firstVisibleItemScrollOffset > 1200
             }
         }
     }
-    val showDetailFilterRow = rememberAutoHideGridFilterRow(
+    val showGridFilterRow = rememberAutoHideGridFilterRow(
         gridState = gridState,
-        enabled = !useStaggered,
+        enabled = !useHomeRowLayout,
         resetKey = person.id
     )
+    val showListFilterRow = rememberAutoHideListFilterRow(
+        listState = mosaicListState,
+        enabled = useHomeRowLayout,
+        resetKey = person.id
+    )
+    val showDetailFilterRow = if (useHomeRowLayout) showListFilterRow else showGridFilterRow
     val randomSeed by RandomSortOrder.seed.collectAsStateWithLifecycle()
     var actionFace by remember { mutableStateOf<StoredFace?>(null) }
-    var detailTab by remember(person.id) { mutableStateOf(PersonDetailTab.PHOTOS) }
     var photoFilter by remember(person.id) { mutableStateOf(PersonPhotoFilter.ALL) }
     var dateFilter by remember(person.id) { mutableStateOf(PersonDateFilter.ANY) }
     var selectedFolderFilter by remember(person.id) { mutableStateOf<String?>(null) }
@@ -1907,8 +1943,9 @@ private fun PersonDetailView(
                     PrefetchUpcomingMediaThumbnails(
                         media = orderedMedia,
                         visibleLastIndexProvider = {
-                            if (useStaggered) {
-                                staggeredGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            if (useHomeRowLayout) {
+                                ((mosaicListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) + 1) *
+                                    detailGridColumns.coerceIn(1, 6)
                             } else {
                                 gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                             }
@@ -1918,11 +1955,7 @@ private fun PersonDetailView(
                     PrefetchUpcomingFaceThumbnails(
                         faces = orderedFaces,
                         visibleLastIndexProvider = {
-                            if (useStaggered) {
-                                staggeredGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            } else {
-                                gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            }
+                            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                         }
                     )
                 }
@@ -1988,70 +2021,136 @@ private fun PersonDetailView(
                         sectionsList to fastOut
                     }
                 }
-                val normalizedDetailStyle = normalizeHomeGridStyle(detailGridStyle)
+                val isTrueMosaic = normalizedDetailStyle == "mosaic"
+                val detailCols = detailGridColumns.coerceIn(1, 6)
+                val (detailRowSections, detailRowFastScrollSections) = remember(
+                    detailSections,
+                    detailCols,
+                    isTrueMosaic,
+                    useHomeRowLayout
+                ) {
+                    if (!useHomeRowLayout) {
+                        emptyList<Triple<String, List<Pair<StoredFace, MediaItem>>, List<List<MediaItem>>>>() to emptyList<FastScrollSection>()
+                    } else {
+                        val fastOut = ArrayList<FastScrollSection>()
+                        var runningIndex = 0
+                        val built = detailSections.map { (header, sectionItems) ->
+                            val sectionMedia = sectionItems.map { it.second }
+                            val rows = if (isTrueMosaic) {
+                                packTrueMosaicRows(sectionMedia, detailCols)
+                            } else {
+                                sectionMedia.chunked(detailCols)
+                            }
+                            fastOut.add(FastScrollSection(itemIndex = runningIndex, label = header))
+                            runningIndex += 1 + rows.size
+                            Triple(header, sectionItems, rows)
+                        }
+                        built to fastOut
+                    }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (useStaggered) {
-                        LazyVerticalStaggeredGrid(
-                            flingBehavior = rememberGalleryFlingBehavior(),
-                            state = staggeredGridState,
-                            columns = StaggeredGridCells.Fixed(detailGridColumns.coerceIn(1, 6)),
-                            contentPadding = PaddingValues(
-                                start = 8.dp,
-                                end = 8.dp,
-                                top = 4.dp,
-                                bottom = bottomClearance + 12.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalItemSpacing = 6.dp,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(rememberSlideSelectionGestureModifier(slideSelectionController, staggeredGridState))
-                        ) {
-                            detailSections.forEachIndexed { sectionIndex, (header, sectionItems) ->
-                                item(
-                                    key = "person_sec_${header}_$sectionIndex",
-                                    span = StaggeredGridItemSpan.FullLine
-                                ) {
-                                    val allSectionSelected = sectionItems.isNotEmpty() && sectionItems.all { it.second.uri in selectedMediaUris }
-                                    SectionSelectAllHeader(
-                                        title = header,
-                                        itemCount = sectionItems.size,
-                                        allSelected = allSectionSelected,
-                                        onToggleSelectGroup = {
-                                            val uris = sectionItems.mapTo(HashSet()) { it.second.uri }
-                                            selectedMediaUris = if (allSectionSelected) {
-                                                selectedMediaUris - uris
-                                            } else {
-                                                selectedMediaUris + uris
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                                            .testTag("person_detail_group_header_$sectionIndex")
-                                    )
-                                }
-                                staggeredItems(sectionItems, key = { it.second.uri }) { (face, item) ->
-                                    val ratio = if (detailTab == PersonDetailTab.FACES) 1f else trueMediaAspectRatio(item)
-                                    PersonDetailMediaTile(
-                                        person = person,
-                                        face = face,
-                                        item = item,
-                                        detailTab = detailTab,
-                                        aspectRatio = ratio,
-                                        listView = false,
-                                        isSelected = item.uri in selectedMediaUris,
-                                        inSelectionMode = inSelectionMode,
-                                        slideSelectionController = slideSelectionController,
-                                        onOpenAction = { actionFace = face }
-                                    )
+                    if (useHomeRowLayout) {
+                        val rowOnLongPress = remember(orderedMedia) {
+                            { item: MediaItem ->
+                                if (item.uri !in selectedMediaUris) {
+                                    selectedMediaUris = selectedMediaUris + item.uri
                                 }
                             }
                         }
-                        HomeFastStaggeredGridScrollbar(
-                            staggeredGridState = staggeredGridState,
-                            columns = detailGridColumns.coerceIn(1, 6),
+                        val rowOnToggleSelection = remember(orderedMedia) {
+                            { item: MediaItem ->
+                                selectedMediaUris = if (item.uri in selectedMediaUris) {
+                                    selectedMediaUris - item.uri
+                                } else {
+                                    selectedMediaUris + item.uri
+                                }
+                            }
+                        }
+                        val rowOnOpen = remember(orderedMedia, onOpenPhoto) {
+                            { item: MediaItem -> onOpenPhoto(item, orderedMedia) }
+                        }
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val containerWidth = (maxWidth - 12.dp).coerceAtLeast(1.dp)
+                            LazyColumn(
+                                flingBehavior = rememberGalleryFlingBehavior(),
+                                state = mosaicListState,
+                                contentPadding = PaddingValues(
+                                    start = 6.dp,
+                                    end = 6.dp,
+                                    top = 4.dp,
+                                    bottom = bottomClearance + 12.dp
+                                ),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(rememberSlideSelectionGestureModifier(slideSelectionController, mosaicListState))
+                            ) {
+                                detailRowSections.forEachIndexed { sectionIndex, (header, sectionItems, rowChunks) ->
+                                    item(
+                                        key = "person_sec_${header}_$sectionIndex",
+                                        contentType = "section_header"
+                                    ) {
+                                        val allSectionSelected = sectionItems.isNotEmpty() && sectionItems.all { it.second.uri in selectedMediaUris }
+                                        SectionSelectAllHeader(
+                                            title = header,
+                                            itemCount = sectionItems.size,
+                                            allSelected = allSectionSelected,
+                                            onToggleSelectGroup = {
+                                                val uris = sectionItems.mapTo(HashSet()) { it.second.uri }
+                                                selectedMediaUris = if (allSectionSelected) {
+                                                    selectedMediaUris - uris
+                                                } else {
+                                                    selectedMediaUris + uris
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                .testTag("person_detail_group_header_$sectionIndex")
+                                        )
+                                    }
+                                    items(
+                                        count = rowChunks.size,
+                                        key = { rIdx -> "person_sec_${sectionIndex}_row_${rowChunks[rIdx].first().uri}" },
+                                        contentType = { rIdx ->
+                                            val rowSize = rowChunks[rIdx].size
+                                            if (isTrueMosaic) "mosaic_quilt_$rowSize" else "photo_row_$rowSize"
+                                        }
+                                    ) { rowIndex ->
+                                        if (isTrueMosaic) {
+                                            TrueMosaicRow(
+                                                items = rowChunks[rowIndex],
+                                                containerWidth = containerWidth,
+                                                columns = detailCols,
+                                                blockIndex = rowIndex,
+                                                isLastRowInGroup = (rowIndex == rowChunks.lastIndex),
+                                                selectedUris = selectedMediaUris,
+                                                dragSelectionController = slideSelectionController,
+                                                onLongPress = rowOnLongPress,
+                                                onToggleSelection = rowOnToggleSelection,
+                                                onOpen = rowOnOpen
+                                            )
+                                        } else {
+                                            JustifiedMosaicRow(
+                                                items = rowChunks[rowIndex],
+                                                containerWidth = containerWidth,
+                                                rowIndex = rowIndex,
+                                                isSquare = false,
+                                                selectedUris = selectedMediaUris,
+                                                dragSelectionController = slideSelectionController,
+                                                onLongPress = rowOnLongPress,
+                                                onToggleSelection = rowOnToggleSelection,
+                                                onOpen = rowOnOpen
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HomeFastScrollbar(
+                            listState = mosaicListState,
+                            topContentPadding = 4.dp,
+                            bottomContentPadding = bottomClearance + 12.dp,
                             thumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            sections = detailFastScrollSections
+                            sections = detailRowFastScrollSections
                         )
                     } else {
                         LazyVerticalGrid(
@@ -2129,7 +2228,7 @@ private fun PersonDetailView(
             visible = showBackToTop,
             onClick = {
                 scope.launch {
-                    if (useStaggered) staggeredGridState.scrollToItem(0)
+                    if (useHomeRowLayout) mosaicListState.scrollToItem(0)
                     else gridState.scrollToItem(0)
                 }
             },
@@ -3202,4 +3301,80 @@ private fun RenamePersonDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun HistoryEntryPreview(
+    entry: CorrectionEntry,
+    modifier: Modifier = Modifier
+) {
+    val primaryUri = entry.previewMediaUri
+    val secondaryUri = entry.secondaryPreviewMediaUri
+    when {
+        primaryUri != null && secondaryUri != null -> {
+            Box(
+                modifier = modifier.size(width = 52.dp, height = 38.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                PeopleFaceThumbnail(
+                    mediaUri = secondaryUri,
+                    faceIndex = entry.secondaryPreviewFaceIndex,
+                    engineId = entry.engineId,
+                    bounds = entry.secondaryPreviewBounds,
+                    fallbackText = entry.description,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape)
+                )
+                PeopleFaceThumbnail(
+                    mediaUri = primaryUri,
+                    faceIndex = entry.previewFaceIndex,
+                    engineId = entry.engineId,
+                    bounds = entry.previewBounds,
+                    fallbackText = entry.description,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape)
+                )
+            }
+        }
+        primaryUri != null -> {
+            PeopleFaceThumbnail(
+                mediaUri = primaryUri,
+                faceIndex = entry.previewFaceIndex,
+                engineId = entry.engineId,
+                bounds = entry.previewBounds,
+                fallbackText = entry.description,
+                modifier = modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+            )
+        }
+        else -> {
+            val icon = when (entry.actionType) {
+                "merge" -> Icons.Outlined.CompareArrows
+                "rename" -> Icons.Outlined.Edit
+                "assign_face" -> Icons.Outlined.Person
+                "remove_face" -> Icons.Outlined.Face
+                else -> Icons.Outlined.History
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
 }

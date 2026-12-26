@@ -2001,7 +2001,7 @@ class FaceClusterStore private constructor(context: Context) :
     fun findMergeSuggestions(
         engineId: String = FaceRecognitionSettings.getActiveEngine(appContext),
         maxDistance: Double = FaceRecognitionSettings.recognitionDistance(appContext, engineId).toDouble() * 1.18,
-        limit: Int = 10
+        limit: Int = Int.MAX_VALUE
     ): List<MergeSuggestion> {
         val visible = loadVisiblePeopleCached(engineId).filter { it.entityType != "pet" }
         if (visible.size < 2) return emptyList()
@@ -2079,7 +2079,8 @@ class FaceClusterStore private constructor(context: Context) :
                 }
             }
         }
-        return suggestions.sortedBy { it.distance }.take(limit)
+        val sorted = suggestions.sortedBy { it.distance }
+        return if (limit in 1 until Int.MAX_VALUE) sorted.take(limit) else sorted
     }
 
     fun dismissMergeSuggestion(
@@ -2133,31 +2134,167 @@ class FaceClusterStore private constructor(context: Context) :
         )
     }
 
+    private data class FacePreviewRef(
+        val mediaUri: String,
+        val faceIndex: Int,
+        val bounds: RectF
+    )
+
+    private fun lookupFacePreviewById(db: SQLiteDatabase, faceId: String?): FacePreviewRef? {
+        if (faceId.isNullOrBlank()) return null
+        return runCatching {
+            db.rawQuery(
+                "SELECT media_uri, face_index, box_left, box_top, box_right, box_bottom FROM faces WHERE face_id = ? LIMIT 1",
+                arrayOf(faceId)
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                FacePreviewRef(
+                    mediaUri = c.getString(0),
+                    faceIndex = c.getInt(1),
+                    bounds = RectF(c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5))
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun lookupFacePreviewByPerson(db: SQLiteDatabase, engineId: String, personId: String?): FacePreviewRef? {
+        if (personId.isNullOrBlank()) return null
+        val coverId = runCatching {
+            querySingleString(db, "SELECT cover_face_id FROM people WHERE person_id = ? AND engine_id = ?", arrayOf(personId, engineId))
+        }.getOrNull()
+        lookupFacePreviewById(db, coverId)?.let { return it }
+        return runCatching {
+            db.rawQuery(
+                """
+                SELECT f.media_uri, f.face_index, f.box_left, f.box_top, f.box_right, f.box_bottom
+                FROM cluster_person cp
+                JOIN face_clusters fc ON cp.cluster_id = fc.cluster_id
+                JOIN faces f ON fc.face_id = f.face_id
+                WHERE cp.person_id = ? AND cp.engine_id = ?
+                ORDER BY f.score DESC, f.blur DESC
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(personId, engineId)
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                FacePreviewRef(
+                    mediaUri = c.getString(0),
+                    faceIndex = c.getInt(1),
+                    bounds = RectF(c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5))
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun lookupFacePreviewByCluster(db: SQLiteDatabase, engineId: String, clusterId: String?): FacePreviewRef? {
+        if (clusterId.isNullOrBlank()) return null
+        return runCatching {
+            db.rawQuery(
+                """
+                SELECT f.media_uri, f.face_index, f.box_left, f.box_top, f.box_right, f.box_bottom
+                FROM face_clusters fc
+                JOIN faces f ON fc.face_id = f.face_id
+                WHERE fc.cluster_id = ? AND fc.engine_id = ?
+                ORDER BY f.score DESC, f.blur DESC
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(clusterId, engineId)
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                FacePreviewRef(
+                    mediaUri = c.getString(0),
+                    faceIndex = c.getInt(1),
+                    bounds = RectF(c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5))
+                )
+            }
+        }.getOrNull()
+    }
+
     fun getRecentCorrections(
         engineId: String = FaceRecognitionSettings.getActiveEngine(appContext),
-        limit: Int = 10
+        limit: Int = 25
     ): List<CorrectionEntry> {
+        val db = readableDatabase
         val list = ArrayList<CorrectionEntry>()
-        readableDatabase.rawQuery(
-            "SELECT id, action_type, description, created_at FROM correction_history WHERE engine_id = ? ORDER BY id DESC LIMIT ?",
+        db.rawQuery(
+            "SELECT id, action_type, description, payload, created_at FROM correction_history WHERE engine_id = ? ORDER BY id DESC LIMIT ?",
             arrayOf(engineId, limit.toString())
         ).use { c ->
             while (c.moveToNext()) {
-                list.add(CorrectionEntry(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3)))
+                val id = c.getLong(0)
+                val actionType = c.getString(1)
+                val description = c.getString(2)
+                val payloadStr = c.getString(3)
+                val createdAt = c.getLong(4)
+                val payload = runCatching { JSONObject(payloadStr) }.getOrNull()
+                var primary: FacePreviewRef? = null
+                var secondary: FacePreviewRef? = null
+                if (payload != null) {
+                    when (actionType) {
+                        "rename" -> {
+                            primary = lookupFacePreviewByPerson(db, engineId, payload.optString("personId", ""))
+                        }
+                        "merge" -> {
+                            primary = lookupFacePreviewByPerson(db, engineId, payload.optString("targetPersonId", ""))
+                            val srcCover = if (payload.isNull("sourceCover")) null else payload.optString("sourceCover", "")
+                            secondary = lookupFacePreviewById(db, srcCover)
+                                ?: run {
+                                    val moved = payload.optJSONArray("movedClusters")
+                                    if (moved != null && moved.length() > 0) {
+                                        lookupFacePreviewByCluster(db, engineId, moved.optString(0, ""))
+                                    } else null
+                                }
+                            if (primary == null && secondary != null) {
+                                primary = secondary
+                                secondary = null
+                            }
+                        }
+                        "remove_face", "assign_face" -> {
+                            primary = lookupFacePreviewById(db, payload.optString("faceId", ""))
+                        }
+                    }
+                }
+                list.add(
+                    CorrectionEntry(
+                        id = id,
+                        actionType = actionType,
+                        description = description,
+                        createdAt = createdAt,
+                        engineId = engineId,
+                        previewMediaUri = primary?.mediaUri,
+                        previewFaceIndex = primary?.faceIndex,
+                        previewBounds = primary?.bounds,
+                        secondaryPreviewMediaUri = secondary?.mediaUri,
+                        secondaryPreviewFaceIndex = secondary?.faceIndex,
+                        secondaryPreviewBounds = secondary?.bounds
+                    )
+                )
             }
         }
         return list
     }
 
     fun undoLastCorrection(engineId: String = FaceRecognitionSettings.getActiveEngine(appContext)): String? {
+        val latestId = readableDatabase.rawQuery(
+            "SELECT id FROM correction_history WHERE engine_id = ? ORDER BY id DESC LIMIT 1",
+            arrayOf(engineId)
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else -1L }
+        if (latestId < 0L) return null
+        return undoCorrection(latestId, engineId)
+    }
+
+    fun undoCorrection(
+        correctionId: Long,
+        engineId: String = FaceRecognitionSettings.getActiveEngine(appContext)
+    ): String? {
         val db = writableDatabase
         var rowId = -1L
         var actionType = ""
         var description = ""
         var payloadStr = ""
         db.rawQuery(
-            "SELECT id, action_type, description, payload FROM correction_history WHERE engine_id = ? ORDER BY id DESC LIMIT 1",
-            arrayOf(engineId)
+            "SELECT id, action_type, description, payload FROM correction_history WHERE id = ? AND engine_id = ? LIMIT 1",
+            arrayOf(correctionId.toString(), engineId)
         ).use { c ->
             if (!c.moveToFirst()) return null
             rowId = c.getLong(0)
