@@ -139,7 +139,11 @@ pub extern "system" fn Java_com_amresalehin_emregallery_browser_adblock_BraveAdB
     };
 
     let res = engine_arc.check_network_request(&req);
-    if res.matched { JNI_TRUE } else { JNI_FALSE }
+    if res.should_block() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
