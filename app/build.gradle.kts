@@ -3,37 +3,75 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val requestedAbis = project.findProperty("abiFilters")
+val explicitAbis = project.findProperty("abiFilters")
     ?.toString()
     ?.split(",")
     ?.map { it.trim() }
     ?.filter { it.isNotEmpty() }
     ?.takeIf { it.isNotEmpty() }
-    ?: listOf("arm64-v8a", "x86_64")
 
 val buildLlamaNative = project.findProperty("buildLlamaNative")
     ?.toString()
     ?.toBooleanStrictOrNull()
     ?: true
 
-val hasPython310 = providers.exec {
+val explicitChaquopyBuildPython = providers.gradleProperty("chaquopyBuildPython")
+    .map { it.trim() }
+    .orNull
+    ?.takeIf { it.isNotEmpty() }
+
+val explicitChaquopyPythonVersion = providers.gradleProperty("chaquopyPythonVersion")
+    .map { it.trim() }
+    .orNull
+    ?.takeIf { it.isNotEmpty() }
+
+// Auto-detect any Chaquopy 17.2 supported Python (3.11, 3.12, 3.13, 3.10, 3.14, 3.15)
+// installed on the build host so Gradle always matches the local interpreter.
+val detectedChaquopyPython = providers.exec {
     isIgnoreExitValue = true
     commandLine(
         "sh",
         "-c",
-        "for py in python3.10 python3 python; do " +
-            "\"\$py\" -c \"import sys; sys.exit(0 if sys.version_info[:2] == (3, 10) else 1)\" >/dev/null 2>&1 && " +
-            "\"\$py\" -m pip --version >/dev/null 2>&1 && exit 0; " +
+        "for py in python3.11 python3.10 python3.12 python3.13 python3.14 python3.15 python3 python; do " +
+            "command -v \"\$py\" >/dev/null 2>&1 || continue; " +
+            "\"\$py\" -c \"import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 15) else 1)\" >/dev/null 2>&1 || continue; " +
+            "\"\$py\" -m pip --version >/dev/null 2>&1 || continue; " +
+            "\"\$py\" -c \"import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}|{sys.executable}')\" && exit 0; " +
             "done; exit 1"
     )
-}.result.get().exitValue == 0
+}.standardOutput.asText.get().trim()
+
+val detectedParts = detectedChaquopyPython.split("|", limit = 2)
+val detectedPythonVersion = detectedParts.getOrNull(0)?.trim().orEmpty()
+val detectedPythonPath = detectedParts.getOrNull(1)?.trim().orEmpty()
+
+val resolvedChaquopyBuildPython = explicitChaquopyBuildPython ?: detectedPythonPath
+val resolvedChaquopyPythonVersion = explicitChaquopyPythonVersion
+    ?: detectedPythonVersion.ifEmpty { "3.11" }
+val hasSupportedPython = resolvedChaquopyBuildPython.isNotEmpty()
 
 val enableChaquopy = providers.gradleProperty("enableChaquopy")
     .map { it.trim().toBooleanStrictOrNull() }
     .orNull
-    ?: hasPython310
+    ?: hasSupportedPython
+
+// Chaquopy 17.2 supports 32-bit ABIs (armeabi-v7a) on Python 3.10/3.11 and 64-bit-only on 3.12+.
+val chaquopySupports32Bit = !enableChaquopy ||
+    resolvedChaquopyPythonVersion == "3.10" ||
+    resolvedChaquopyPythonVersion == "3.11"
+
+val requestedAbis = explicitAbis
+    ?: if (chaquopySupports32Bit) {
+        listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    } else {
+        listOf("arm64-v8a", "x86_64")
+    }
 
 if (enableChaquopy) {
+    extra["chaquopyPythonVersionValue"] = resolvedChaquopyPythonVersion
+    if (resolvedChaquopyBuildPython.isNotEmpty()) {
+        extra["chaquopyBuildPythonPath"] = resolvedChaquopyBuildPython
+    }
     apply(from = "chaquopy.gradle")
 }
 
@@ -48,7 +86,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "com.amresalehin.emregallery"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 35
         // Epoch seconds keep local and CI builds on a monotonically increasing update path.
         // Read -PappVersionCode when provided (e.g. from CI) so Gradle's configuration cache
@@ -159,12 +197,38 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
     buildFeatures { compose = true }
 
     sourceSets {
         getByName("main") {
             kotlin.directories.add(if (enableChaquopy) "src/chaquopy/java" else "src/noChaquopy/java")
+            kotlin.directories.addAll(
+                listOf(
+                    "../assist",
+                    "../backup",
+                    "../batchorganizer",
+                    "../browser",
+                    "../core",
+                    "../datefixer",
+                    "../files",
+                    "../gallery",
+                    "../imagetoolbox",
+                    "../intelligence",
+                    "../metadata",
+                    "../navigation",
+                    "../people",
+                    "../search",
+                    "../settings",
+                    "../vault",
+                    "../video",
+                    "../webclipper"
+                )
+            )
+        }
+        getByName("test") {
+            kotlin.directories.add("../tests")
         }
     }
 
@@ -201,6 +265,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.3")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)

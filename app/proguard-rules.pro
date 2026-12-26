@@ -1,4 +1,4 @@
-# ProGuard / R8 rules for Emre Gallery Release Builds
+# ProGuard / R8 rules for Emre Release Builds
 
 # Preserve annotations, signatures, inner classes, and line numbers for reflection & crash diagnostics
 -keepattributes *Annotation*,JavascriptInterface,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
@@ -13,7 +13,7 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class com.amresalehin.emregallery.data.BrowserMediaExtractor$EmreMediaBridge {
+-keep class com.amresalehin.emregallery.browser.web.BrowserMediaExtractor$EmreMediaBridge {
     public <init>(...);
     @android.webkit.JavascriptInterface public *;
 }
@@ -21,12 +21,12 @@
 # Chaquopy Python SDK & Kotlin <-> Python JNI reflective bridges
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
--keep class com.amresalehin.emregallery.data.PythonProgressBridge {
+-keep class com.amresalehin.emregallery.browser.downloader.PythonProgressBridge {
     public <init>(...);
     public void onProgress(long, long, long);
     *;
 }
--keep class com.amresalehin.emregallery.data.AndroidMediaMuxer {
+-keep class com.amresalehin.emregallery.browser.downloader.AndroidMediaMuxer {
     public static ** INSTANCE;
     public static boolean hasAudioTrack(java.io.File);
     public static boolean hasVideoTrack(java.io.File);
@@ -34,10 +34,10 @@
     public static boolean muxVideoAndAudio(java.io.File, java.io.File, java.io.File);
     *;
 }
--keep class com.amresalehin.emregallery.data.GalleryDlEngine { *; }
+-keep class com.amresalehin.emregallery.browser.downloader.GalleryDlEngine { *; }
 
 # Deep Read Tier-2 llama.cpp JNI bridge
--keep class com.amresalehin.emregallery.ocr.vlm.LlamaCppBridge {
+-keep class com.amresalehin.emregallery.intelligence.ocr.vlm.LlamaCppBridge {
     native <methods>;
     *;
 }
@@ -46,7 +46,10 @@
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.amresalehin.emregallery.data.MediaDownloadWorker {
+-keep class com.amresalehin.emregallery.browser.downloader.MediaDownloadWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.amresalehin.emregallery.pkm.webclipper.WebClipWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
@@ -83,7 +86,7 @@
 -dontwarn androidx.media3.**
 
 # LibVLC JNI bindings (libvlc-all AAR does not ship consumer ProGuard rules;
-# GalleryApplication warms up LibVLC 600ms after launch, so obfuscating org.videolan.libvlc
+# EmreApplication warms up LibVLC 600ms after launch, so obfuscating org.videolan.libvlc
 # causes an immediate native JNI crash on startup).
 -keep class org.videolan.libvlc.** { *; }
 -dontwarn org.videolan.libvlc.**
@@ -97,7 +100,7 @@
 }
 
 # Background OCR WorkManager worker
--keep class com.amresalehin.emregallery.ocr.OcrBackgroundWorker {
+-keep class com.amresalehin.emregallery.intelligence.ocr.OcrBackgroundWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
@@ -118,26 +121,26 @@
 -dontwarn com.adobe.internal.xmp.**
 
 # File Explorer background foreground service
--keep class com.amresalehin.emregallery.files.FileTransferService {
+-keep class com.amresalehin.emregallery.files.explorer.FileTransferService {
     public <init>();
 }
 
 # Real Phil Harvey ExifTool Perl JNI bridge
--keep class com.amresalehin.emregallery.metadata.RealExifToolBridge {
+-keep class com.amresalehin.emregallery.studio.metadata.RealExifToolBridge {
     private static native int nativeRunExifTool(java.lang.String, java.lang.String, java.lang.String, java.lang.String);
 }
 
 # Bundled Rclone librclone JNI bridge
--keep class com.amresalehin.emregallery.rclone.RcloneNativeBridge {
+-keep class com.amresalehin.emregallery.files.rclone.RcloneNativeBridge {
     native <methods>;
     *;
 }
--keep class com.amresalehin.emregallery.rclone.RcloneTransferService {
+-keep class com.amresalehin.emregallery.files.rclone.RcloneTransferService {
     public <init>();
 }
 
 # Bundled Brave adblock-rust JNI bridge
--keep class com.amresalehin.emregallery.data.BraveAdBlockNative {
+-keep class com.amresalehin.emregallery.browser.adblock.BraveAdBlockNative {
     native <methods>;
     *;
 }
@@ -148,3 +151,11 @@
 -keep interface com.t8rin.imagetoolbox.app.presentation.components.ImageToolboxEmbeddedEntryPoint { *; }
 -dontwarn com.t8rin.imagetoolbox.**
 
+
+# Keep JNI streaming callback interface for llama_ocr_jni.cpp
+-keep interface com.amresalehin.emregallery.intelligence.ocr.vlm.LlamaTokenCallback {
+    public boolean onToken(java.lang.String);
+}
+-keep class * implements com.amresalehin.emregallery.intelligence.ocr.vlm.LlamaTokenCallback {
+    public boolean onToken(java.lang.String);
+}

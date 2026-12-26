@@ -2,6 +2,7 @@ package com.arjun.gander
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -453,8 +454,14 @@ internal class ArchiveBrowser(
             // Single line already, and masked. Setting isSingleLine as well, after this, puts
             // back the transformation that shows the text, and the password was on screen
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            } else {
+                EditorInfo.IME_ACTION_GO
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
             hint = activity.getString(R.string.password)
             // A plain field comes out at 43dp, under the 48 Android asks of anything tapped
             minHeight = (48 * activity.resources.displayMetrics.density).toInt()

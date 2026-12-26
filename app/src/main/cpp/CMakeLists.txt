@@ -57,6 +57,13 @@ set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
+elseif (ANDROID_ABI STREQUAL "armeabi-v7a")
+    set(GGML_CPU_ARM_ARCH "armv7-a" CACHE STRING "" FORCE)
+endif()
+
+set(EMRE_PAGE_SIZE_LINK_FLAGS "")
+if (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+    set(EMRE_PAGE_SIZE_LINK_FLAGS "-Wl,-z,max-page-size=16384")
 endif()
 
 if (NOT TARGET llama)
@@ -87,7 +94,7 @@ target_compile_options(emre_llama_ocr PRIVATE
 target_link_options(emre_llama_ocr PRIVATE
     -Wl,--gc-sections
     -Wl,--strip-debug
-    -Wl,-z,max-page-size=16384
+    ${EMRE_PAGE_SIZE_LINK_FLAGS}
 )
 
 target_link_libraries(emre_llama_ocr PRIVATE
@@ -116,7 +123,7 @@ if (EXISTS "${_PERL_ANDROID_DIR}/lib/libperl.a" AND EXISTS "${_PERL_ANDROID_DIR}
     target_link_options(perl_exiftool PRIVATE
         -Wl,--gc-sections
         -Wl,--strip-debug
-        -Wl,-z,max-page-size=16384
+        ${EMRE_PAGE_SIZE_LINK_FLAGS}
     )
     target_link_libraries(perl_exiftool PRIVATE
         "${_PERL_ANDROID_DIR}/lib/libperl.a"
@@ -148,8 +155,7 @@ if (EXISTS "${_RCLONE_ANDROID_DIR}/lib/librclone.so" AND EXISTS "${_RCLONE_ANDRO
     )
     target_link_options(emre_rclone PRIVATE
         -Wl,--strip-debug
-        -Wl,-z,max-page-size=16384
-        -Wl,-z,common-page-size=16384
+        ${EMRE_PAGE_SIZE_LINK_FLAGS}
     )
     target_link_libraries(emre_rclone PRIVATE
         rclone_go

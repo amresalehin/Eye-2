@@ -244,8 +244,12 @@ internal fun photosAround(
     sortOrder: Settings.SortOrder,
 ): Pair<List<ChildDoc>, Int>? {
     if (!DocumentsContract.isTreeUri(photo)) return null
-    val folder = runCatching { DocumentsContract.findDocumentPath(resolver, photo)?.path }
-        .getOrNull()?.dropLast(1)?.lastOrNull() ?: return null
+    val folder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        runCatching { DocumentsContract.findDocumentPath(resolver, photo)?.path }
+            .getOrNull()?.dropLast(1)?.lastOrNull()
+    } else {
+        runCatching { DocumentsContract.getTreeDocumentId(photo) }.getOrNull()
+    } ?: return null
     val photos = photosIn(childrenOf(resolver, photo, folder) ?: return null, sortOrder)
     val docId = DocumentsContract.getDocumentId(photo)
     val at = photos.indexOfFirst { it.docId == docId }

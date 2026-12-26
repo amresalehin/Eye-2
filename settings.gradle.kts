@@ -9,7 +9,7 @@ pluginManagement {
     }
 }
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
         google()
         maven("https://androidx.dev/storage/compose-compiler/repository") {
@@ -27,7 +27,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "EmreGallery"
+rootProject.name = "Emre"
 include(":app", ":gander")
 
 val enableImageToolbox = providers.gradleProperty("enableImageToolbox")

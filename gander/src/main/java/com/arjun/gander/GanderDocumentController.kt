@@ -328,7 +328,8 @@ class GanderDocumentController(
                 detail: android.webkit.RenderProcessGoneDetail
             ): Boolean {
                 if (!destroyed && webView === view) {
-                    if (detail.didCrash()) {
+                    val crashed = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && detail.didCrash()
+                    if (crashed) {
                         callbacks.onRenderFailed("Document renderer stopped unexpectedly.")
                     } else {
                         callbacks.onRenderReclaimed("Document renderer was reclaimed by the system.")
