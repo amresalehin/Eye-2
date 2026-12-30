@@ -61,55 +61,37 @@ Emre is built to feel calm, monochrome, and entirely yours—gathering your phot
 
 ```text
 Emre/
-├── assist/                  # Android Assist system voice overlay & actions
-├── backup/                  # Portable .emrebak (v2) backup, restore & URI remapping
-├── batchorganizer/          # Batch workflows, presets, folder watchers & run history
-├── browser/                 # Built-in browser & media downloader
-│   ├── adblock/             # Brave Adblock filter engine & lists
-│   ├── downloader/          # Media Inbox (yt-dlp & gallery-dl integration)
-│   └── web/                 # Browser tabs, webview & navigation controls
-├── core/                    # Shared foundations across all domains
-│   ├── catalog/             # Media catalog & repository layer
-│   ├── media/               # MediaStore models, playback & caching utilities
-│   ├── preferences/         # DataStore & app-wide settings state
-│   ├── storage/             # File I/O, SAF & persistence helpers
-│   └── ui/                  # Monochrome Material 3 theme & reusable Compose components
-├── datefixer/               # EXIF / filename date parser & timestamp fixer
-├── files/                   # Local & cloud file management
-│   ├── explorer/            # File Explorer, content search, SAF roots & Recycle Bin
-│   ├── rclone/              # Native Rclone (JNI) remotes, transfers & local serve
-│   └── tools/               # Disk Tree, Duplicate Finder, File Converter & App Manager
-├── gallery/                 # Core photo & video library experience
-│   ├── albums/              # Albums, Album Catalogue, Device & Hidden Folders
-│   ├── collections/         # Favourites, Archive, Bin, Tag Tree & Stack Similar
-│   ├── home/                # Home timeline & Library Overview
-│   ├── map/                 # OSMDroid Photo Map, custom places & GPX geotagging
-│   └── viewer/              # Media viewer, Media3/LibVLC playback & live overlays
-├── imagetoolbox/            # Image Toolbox integration & editing bridge
-├── intelligence/            # On-device AI, vision, graph & voice engines
-│   ├── ask/                 # Ask Emre vault chat, attachments & context compaction
-│   ├── graph/               # 3D Constellation, Visual Graph & GLiNER cross-linking
-│   ├── indexing/            # Background indexing workers & live status monitor
-│   ├── ocr/                 # Tesseract, ML Kit, Florence-2, DeepRead & llama.cpp vision
-│   ├── semantic/            # CLIP ONNX embeddings & semantic reranking
-│   └── speech/              # Whisper ONNX, NeMo ASR & live speech transcripts
-├── metadata/                # EXIF/IPTC/XMP explorer, ExifTool (JNI), C2PA & Privacy Scrubber
-├── navigation/              # Top-level app routes, nav graph & shell scaffolding
-├── people/                  # On-device face recognition & people management
-│   ├── data/                # Face embeddings, clusters & correction history
-│   ├── engine/              # InsightFace SCRFD + ArcFace ONNX pipeline
-│   └── ui/                  # People Catalogue, merge/split & Hidden People screens
-├── search/                  # Unified search bar, filters & result ranking
-├── settings/                # App preferences, model management & AI provider config
-├── vault/                   # Biometric Locked Folder Vault & encrypted storage
-├── video/                   # Media3 Transformer video editor & ONNX cutout effects
-├── webclipper/              # Distraction-free Web Clip Reader, stacks & highlights
-├── tests/                   # Unit tests mirroring each domain folder
-├── app/                     # AndroidManifest, Compose resources, assets, Python & build.gradle.kts
-├── gander/                  # Local network inspection library module
-├── native/                  # C/C++ & JNI native sources
-├── docs/                    # README vector icon & screenshots
-└── scripts/                 # Build and maintenance scripts
+├── app/                                 # Main Android application module
+│   └── src/
+│       ├── main/
+│       │   ├── kotlin/
+│       │   │   ├── app/                 # Entry point, MainActivity, intents, navigation, settings & assist
+│       │   │   ├── core/                # Shared foundation (catalog, media, network, preferences, storage, ui)
+│       │   │   └── features/            # Self-contained product features
+│       │   │       ├── ai/              # Agent, chat, embeddings, graph, indexing, OCR/VLM, RAG, research & speech
+│       │   │       ├── bookmarks/       # Web clip reader, parsers, enrichment & storage
+│       │   │       ├── browser/         # Built-in browser, adblock & media downloader
+│       │   │       ├── editor/          # Photo studio & develop pipeline (photo/), video & cinema editor (video/)
+│       │   │       ├── files/           # File explorer, converter, disk tree, duplicates & Rclone remotes
+│       │   │       ├── gallery/         # Home timeline, albums, collections, locked folder, map & media viewer
+│       │   │       ├── notes/           # Markdown notes, frontmatter, sidecar tags & wikilinks
+│       │   │       ├── people/          # On-device face recognition & people management
+│       │   │       ├── search/          # Unified search bar, query parser & suggestions
+│       │   │       └── tools/           # Utilities: backup/, datefixer/, metadata/ & organizer/
+│       │   ├── cpp/                     # C/C++ JNI bridges (llama.cpp, ExifTool, Rclone)
+│       │   ├── rust/                    # Rust AdBlock JNI bridge (emre-adblock-jni)
+│       │   ├── python/                  # Embedded Python runners (yt-dlp, gallery-dl, trajectory)
+│       │   ├── res/                     # Android & Compose resources
+│       │   └── assets/                  # Bundled assets & tessdata
+│       ├── chaquopy/                    # Build flavor with embedded Python enabled
+│       ├── noChaquopy/                  # Build flavor without embedded Python
+│       └── test/
+│           ├── kotlin/                  # Unit tests mirroring app/, core/ & features/
+│           ├── python/                  # Python unit tests
+│           └── resources/               # Test fixtures
+├── scripts/                             # Asset & native build scripts
+├── docs/                                # Documentation & screenshots
+└── .github/                             # GitHub Actions CI workflows
 ```
 
 ## Building Emre

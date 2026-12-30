@@ -50,7 +50,7 @@
     <application
         android:name=".EmreApplication"
         android:allowBackup="false"
-        android:requestLegacyExternalStorage="true"
+        tools:replace="android:allowBackup"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -64,7 +64,7 @@
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="ocr,ocr_chinese,ocr_devanagari,ocr_japanese,ocr_korean" />
         <service
-            android:name=".IndexingForegroundService"
+            android:name=".ai.indexing.service.IndexingForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync|specialUse">
             <property
@@ -84,11 +84,15 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <service
-            android:name=".studio.batchorganizer.BatchFolderWatcherService"
+            android:name=".files.telegram.TelegramTransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".batchorganizer.BatchFolderWatcherService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <receiver
-            android:name=".studio.batchorganizer.BatchOrganizerBootReceiver"
+            android:name=".batchorganizer.BatchOrganizerBootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -96,11 +100,11 @@
             </intent-filter>
         </receiver>
         <receiver
-            android:name=".studio.batchorganizer.BatchOrganizerTaskerReceiver"
+            android:name=".batchorganizer.BatchOrganizerTaskerReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.amresalehin.emregallery.batch.ACTION_RUN_PRESET" />
-                <action android:name="com.amresalehin.emregallery.batch.ACTION_RUN_WORKFLOW" />
+                <action android:name="com.amresalehin.emre.batch.ACTION_RUN_PRESET" />
+                <action android:name="com.amresalehin.emre.batch.ACTION_RUN_WORKFLOW" />
             </intent-filter>
         </receiver>
         <receiver
@@ -119,7 +123,7 @@
             </intent-filter>
         </activity>
         <activity
-            android:name=".PlayerPipActivity"
+            android:name=".gallery.viewer.pip.PlayerPipActivity"
             android:exported="false"
             android:launchMode="singleTask"
             android:taskAffinity="${applicationId}.pip"
@@ -151,6 +155,25 @@
                 <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".files.telegram.TelegramShareReceiverActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Emre.Transparent"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:label="Save to Telegram Drive">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -160,6 +183,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <provider
+            android:name="com.amresalehin.emre.files.telegram.TelegramContentProvider"
+            android:authorities="${applicationId}.telegram"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <activity
             android:name=".WebClipShareActivity"
@@ -251,6 +279,134 @@
             android:taskAffinity="${applicationId}.assist"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
+        <!-- Integrated offline document viewer for ACTION_VIEW intents from other apps -->
+        <activity
+            android:name=".docviewer.DocumentViewerActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Emre"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.template" />
+                <data android:mimeType="application/vnd.ms-word.document.macroEnabled.12" tools:ignore="AppLinkUrlError" />
+                <data android:mimeType="application/vnd.ms-word.document.macroenabled.12" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.template" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.slideshow" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.template" />
+                <data android:mimeType="application/vnd.ms-powerpoint.presentation.macroEnabled.12" tools:ignore="AppLinkUrlError" />
+                <data android:mimeType="application/vnd.ms-powerpoint.presentation.macroenabled.12" />
+                <data android:mimeType="application/vnd.ms-excel" />
+                <data android:mimeType="application/vnd.ms-excel.sheet.macroEnabled.12" tools:ignore="AppLinkUrlError" />
+                <data android:mimeType="application/vnd.ms-excel.sheet.macroenabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.sheet.binary.macroEnabled.12" tools:ignore="AppLinkUrlError" />
+                <data android:mimeType="application/vnd.ms-excel.sheet.binary.macroenabled.12" />
+                <data android:mimeType="application/vnd.oasis.opendocument.spreadsheet" />
+                <data android:mimeType="application/vnd.oasis.opendocument.text" />
+                <data android:mimeType="application/vnd.oasis.opendocument.text-template" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/rtf" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="model/stl" />
+                <data android:mimeType="model/x.stl-binary" />
+                <data android:mimeType="model/x.stl-ascii" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/vnd.ms-pki.stl" />
+                <data android:mimeType="application/dxf" />
+                <data android:mimeType="application/x-dxf" />
+                <data android:mimeType="image/vnd.dxf" />
+                <data android:mimeType="image/x-dxf" />
+            </intent-filter>
+        </activity>
+
+
+
+        <!-- Isolated-process PDF renderers for WebView < 125 fallback and thumbnails -->
+        <service
+            android:name=".docviewer.PdfRenderService"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service
+            android:name=".docviewer.PdfRenderService1"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service
+            android:name=".docviewer.PdfRenderService2"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service
+            android:name=".docviewer.PdfRenderService3"
+            android:isolatedProcess="true"
+            android:exported="false" />
+
+        <!-- Home Screen Widgets -->
+        <receiver
+            android:name=".widgets.EmreSearchWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_search_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_search_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.EmrePhotoFrameWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_photo_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.amresalehin.emre.widgets.ACTION_NEXT_PHOTO" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_photo_frame_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.EmreQuickActionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_actions_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_actions_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.EmrePulseWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_pulse_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.amresalehin.emre.widgets.ACTION_REFRESH_PULSE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_library_pulse_info" />
+        </receiver>
+
+        <activity
+            android:name=".widgets.EmrePhotoWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_photo_config_title"
+            android:theme="@style/Theme.Emre"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
     </application>
 
 </manifest>

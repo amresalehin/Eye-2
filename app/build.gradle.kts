@@ -1,3 +1,4 @@
+import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -67,14 +68,34 @@ if (enableChaquopy) {
 val localLlamaCppDir = rootProject.file("third_party/llama.cpp")
 
 
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val telegramApiId: Int = (
+    providers.gradleProperty("TELEGRAM_API_ID").orNull
+        ?: System.getenv("TELEGRAM_API_ID")
+        ?: localProps.getProperty("TELEGRAM_API_ID")
+        ?: "38160651"
+).trim().toIntOrNull() ?: 38160651
+val telegramApiHash: String = (
+    providers.gradleProperty("TELEGRAM_API_HASH").orNull
+        ?: System.getenv("TELEGRAM_API_HASH")
+        ?: localProps.getProperty("TELEGRAM_API_HASH")
+        ?: "59723ccc242a28a2cbf63440bfc12473"
+).trim()
+
 android {
-    namespace = "com.amresalehin.emregallery"
+    namespace = "com.amresalehin.emre"
     // LibVLC 3.7.8 requires Android SDK 36 at compile time.
     compileSdk = 37
     // AGP uses the NDK LLVM tools to compile libemre_llama_ocr.so and package/strip native libraries.
     ndkVersion = "27.2.12479018"
     defaultConfig {
-        applicationId = "com.amresalehin.emregallery"
+        buildConfigField("int", "TELEGRAM_API_ID", telegramApiId.toString())
+        buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
+        applicationId = "com.amresalehin.emre"
         minSdk = 26
         targetSdk = 35
         // Epoch seconds keep local and CI builds on a monotonically increasing update path.
@@ -187,36 +208,15 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        buildConfig = true
+        compose = true
+        aidl = true
+    }
 
     sourceSets {
         getByName("main") {
-            kotlin.directories.add(if (enableChaquopy) "src/chaquopy/java" else "src/noChaquopy/java")
-            kotlin.directories.addAll(
-                listOf(
-                    "../assist",
-                    "../backup",
-                    "../batchorganizer",
-                    "../browser",
-                    "../core",
-                    "../datefixer",
-                    "../files",
-                    "../gallery",
-                    "../imagetoolbox",
-                    "../intelligence",
-                    "../metadata",
-                    "../navigation",
-                    "../people",
-                    "../search",
-                    "../settings",
-                    "../vault",
-                    "../video",
-                    "../webclipper"
-                )
-            )
-        }
-        getByName("test") {
-            kotlin.directories.add("../tests")
+            kotlin.directories.add(if (enableChaquopy) "src/chaquopy/kotlin" else "src/noChaquopy/kotlin")
         }
     }
 
@@ -224,6 +224,7 @@ android {
     // Google-hosted Maven Central mirror instead of repo1.maven.org, which
     // is intermittently unreachable from hosted CI runners.
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty(
                 "robolectric.dependency.repo.url",
@@ -256,7 +257,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
-    implementation(project(":gander"))
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.activity:activity-compose:1.9.3")
@@ -301,6 +302,8 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.github.tdlibx:td:1.8.56")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.robolectric:robolectric:4.14.1")

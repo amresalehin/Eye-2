@@ -13,7 +13,7 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class com.amresalehin.emregallery.browser.web.BrowserMediaExtractor$EmreMediaBridge {
+-keep class com.amresalehin.emre.browser.web.BrowserMediaExtractor$EmreMediaBridge {
     public <init>(...);
     @android.webkit.JavascriptInterface public *;
 }
@@ -21,12 +21,12 @@
 # Chaquopy Python SDK & Kotlin <-> Python JNI reflective bridges
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
--keep class com.amresalehin.emregallery.browser.downloader.PythonProgressBridge {
+-keep class com.amresalehin.emre.browser.downloader.PythonProgressBridge {
     public <init>(...);
     public void onProgress(long, long, long);
     *;
 }
--keep class com.amresalehin.emregallery.browser.downloader.AndroidMediaMuxer {
+-keep class com.amresalehin.emre.browser.downloader.AndroidMediaMuxer {
     public static ** INSTANCE;
     public static boolean hasAudioTrack(java.io.File);
     public static boolean hasVideoTrack(java.io.File);
@@ -34,10 +34,10 @@
     public static boolean muxVideoAndAudio(java.io.File, java.io.File, java.io.File);
     *;
 }
--keep class com.amresalehin.emregallery.browser.downloader.GalleryDlEngine { *; }
+-keep class com.amresalehin.emre.browser.downloader.GalleryDlEngine { *; }
 
-# Deep Read Tier-2 llama.cpp JNI bridge
--keep class com.amresalehin.emregallery.intelligence.ocr.vlm.LlamaCppBridge {
+# VLM OCR Tier-2 llama.cpp JNI bridge
+-keep class com.amresalehin.emre.ai.ocr.aireader.LlamaCppBridge {
     native <methods>;
     *;
 }
@@ -46,10 +46,10 @@
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.amresalehin.emregallery.browser.downloader.MediaDownloadWorker {
+-keep class com.amresalehin.emre.browser.downloader.MediaDownloadWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep class com.amresalehin.emregallery.pkm.webclipper.WebClipWorker {
+-keep class com.amresalehin.emre.bookmarks.WebClipWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
@@ -100,7 +100,7 @@
 }
 
 # Background OCR WorkManager worker
--keep class com.amresalehin.emregallery.intelligence.ocr.OcrBackgroundWorker {
+-keep class com.amresalehin.emre.ai.ocr.OcrBackgroundWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
@@ -121,26 +121,26 @@
 -dontwarn com.adobe.internal.xmp.**
 
 # File Explorer background foreground service
--keep class com.amresalehin.emregallery.files.explorer.FileTransferService {
+-keep class com.amresalehin.emre.files.explorer.FileTransferService {
     public <init>();
 }
 
 # Real Phil Harvey ExifTool Perl JNI bridge
--keep class com.amresalehin.emregallery.studio.metadata.RealExifToolBridge {
+-keep class com.amresalehin.emre.metadata.RealExifToolBridge {
     private static native int nativeRunExifTool(java.lang.String, java.lang.String, java.lang.String, java.lang.String);
 }
 
 # Bundled Rclone librclone JNI bridge
--keep class com.amresalehin.emregallery.files.rclone.RcloneNativeBridge {
+-keep class com.amresalehin.emre.files.rclone.RcloneNativeBridge {
     native <methods>;
     *;
 }
--keep class com.amresalehin.emregallery.files.rclone.RcloneTransferService {
+-keep class com.amresalehin.emre.files.rclone.RcloneTransferService {
     public <init>();
 }
 
 # Bundled Brave adblock-rust JNI bridge
--keep class com.amresalehin.emregallery.browser.adblock.BraveAdBlockNative {
+-keep class com.amresalehin.emre.browser.adblock.AdBlockNative {
     native <methods>;
     *;
 }
@@ -153,9 +153,40 @@
 
 
 # Keep JNI streaming callback interface for llama_ocr_jni.cpp
--keep interface com.amresalehin.emregallery.intelligence.ocr.vlm.LlamaTokenCallback {
+-keep interface com.amresalehin.emre.ai.ocr.aireader.LlamaTokenCallback {
     public boolean onToken(java.lang.String);
 }
--keep class * implements com.amresalehin.emregallery.intelligence.ocr.vlm.LlamaTokenCallback {
+-keep class * implements com.amresalehin.emre.ai.ocr.aireader.LlamaTokenCallback {
     public boolean onToken(java.lang.String);
 }
+
+# Integrated offline document viewer rules
+-keep class com.amresalehin.emre.docviewer.ScrollProbeWebView {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}
+
+-keep class com.amresalehin.emre.docviewer.IPdfRenderer { *; }
+-keep class com.amresalehin.emre.docviewer.IPdfRenderer$** { *; }
+
+-keep class com.amresalehin.emre.docviewer.PdfRenderService { public <init>(); }
+-keep class com.amresalehin.emre.docviewer.PdfRenderService1 { public <init>(); }
+-keep class com.amresalehin.emre.docviewer.PdfRenderService2 { public <init>(); }
+-keep class com.amresalehin.emre.docviewer.PdfRenderService3 { public <init>(); }
+-keep class com.amresalehin.emre.docviewer.DocumentViewerActivity { public <init>(); }
+
+-dontwarn androidx.webkit.**
+
+# Home Screen Widgets
+-keep class * extends android.appwidget.AppWidgetProvider {
+    public <init>();
+}
+-keep class com.amresalehin.emre.widgets.EmrePhotoWidgetConfigActivity {
+    public <init>();
+}
+
+# TDLib (Telegram Drive)
+-keep class org.drinkless.tdlib.** { *; }
+-keep class org.drinkless.td.** { *; }
+-dontwarn org.drinkless.tdlib.**

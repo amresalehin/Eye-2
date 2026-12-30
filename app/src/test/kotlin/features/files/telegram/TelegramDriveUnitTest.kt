@@ -1,0 +1,767 @@
+package com.amresalehin.emre.files.telegram
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.Files
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class TelegramDriveUnitTest {
+
+    @Test
+    fun manifestCodec_roundTripsAndMergesTombstones() {
+        val vfKeep = VirtualFolder(id = "vf_1", name = "Docs", parentId = "0", createdAt = 100L, isSecure = false)
+        val vfDeleted = VirtualFolder(id = "vf_2", name = "Old", parentId = "0", createdAt = 50L, isSecure = true)
+        val split = SplitFileMaster(
+            groupId = "abcd1234",
+            originalName = "archive.tar",
+            totalSize = 3_000_000_000L,
+            mimeType = "application/x-tar",
+            totalParts = 2,
+            virtualFolderId = "vf_1",
+            isEncrypted = true,
+            partMessageIds = listOf(10L, 11L),
+            metadataMessageId = 12L
+        )
+        val base = TelegramDriveManifest(
+            version = 1,
+            updatedAt = 200L,
+            virtualFolders = mapOf("vf_1" to vfKeep, "vf_2" to vfDeleted),
+            fileMappings = mapOf("100" to "vf_1"),
+            secureFolderChatIds = setOf(-10012345L),
+            splitFileMasters = mapOf("abcd1234" to split),
+            folderMetadataIds = mapOf("vf_1" to 77L),
+            fileMetadataIds = mapOf("100" to 88L),
+            deletedFolderIds = emptyMap()
+        )
+
+        val encoded = TelegramManifestCodec.encodeManifest(base)
+        val decoded = TelegramManifestCodec.decodeManifest(encoded)
+        assertEquals(base, decoded)
+
+        val remoteDelete = TelegramDriveManifest(
+            updatedAt = 300L,
+            deletedFolderIds = mapOf("vf_2" to 250L)
+        )
+        val merged = TelegramManifestCodec.mergeManifests(decoded, remoteDelete)
+        assertTrue(merged.virtualFolders.containsKey("vf_1"))
+        assertFalse(merged.virtualFolders.containsKey("vf_2"))
+        assertEquals(300L, merged.updatedAt)
+    }
+
+    @Test
+    fun fileEncryptor_encryptsDecryptsAndRejectsWrongPassword() = runBlocking {
+        val dir = Files.createTempDirectory("tg_crypto_test").toFile()
+        try {
+            val plain = File(dir, "sample.bin")
+            val payload = ByteArray(128 * 1024) { (it * 31 % 251).toByte() }
+            plain.writeBytes(payload)
+
+            val encrypted = File(dir, "sample.enc")
+            val decrypted = File(dir, "sample.dec")
+
+            TelegramFileEncryptor.encryptFile(plain, encrypted, "correct-horse-battery")
+            // Wire format: 16B salt + 12B IV + ciphertext + 16B GCM tag
+            assertEquals(payload.size + 16 + 12 + 16, encrypted.length().toInt())
+
+            TelegramFileEncryptor.decryptFile(encrypted, decrypted, "correct-horse-battery")
+            assertArrayEquals(payload, decrypted.readBytes())
+
+            val badOut = File(dir, "bad.dec")
+            var threw = false
+            try {
+                TelegramFileEncryptor.decryptFile(encrypted, badOut, "wrong-password")
+            } catch (_: Exception) {
+                threw = true
+            }
+            assertTrue("Wrong password must fail GCM authentication", threw)
+            assertFalse("Failed decrypt must delete partial output", badOut.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun masterPassword_hashesAndVerifiesConstantTime() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = TelegramSecureStore(context)
+        val mp = TelegramMasterPassword(store)
+        mp.clearPassword()
+        assertFalse(mp.isPasswordSet())
+
+        mp.setPassword("emre-vault-2026")
+        assertTrue(mp.isPasswordSet())
+        assertTrue(mp.verifyPassword("emre-vault-2026"))
+        assertFalse(mp.verifyPassword("emre-vault-2025"))
+        assertEquals("emre-vault-2026", mp.getStoredPasswordForBiometric())
+    }
+
+    @Test
+    fun fileUtils_splitMergeAndCaptionParsersWorkLosslessly() = runBlocking {
+        val dir = Files.createTempDirectory("tg_split_test").toFile()
+        try {
+            val source = File(dir, "big_video.mp4")
+            val raw = ByteArray(250_000) { (it % 199).toByte() }
+            source.writeBytes(raw)
+
+            val partsDir = File(dir, "parts")
+            val parts = TelegramDriveFileUtils.splitFile(partsDir, source, chunkSize = 80_000L)
+            assertEquals(4, parts.size)
+            assertEquals(80_000L, parts[0].length())
+            assertEquals(10_000L, parts[3].length())
+
+            val merged = File(dir, "merged_video.mp4")
+            TelegramDriveFileUtils.mergeFiles(parts, merged)
+            assertArrayEquals(raw, merged.readBytes())
+
+            val splitMeta = TelegramDriveFileUtils.parseSplitMetadata(
+                "[TD_SPLIT|ID:a1b2c3d4|PART:0/4|NAME:big_video.mp4][VF:vf_99]"
+            )
+            assertNotNull(splitMeta)
+            assertEquals("a1b2c3d4", splitMeta?.groupId)
+            assertEquals(0, splitMeta?.partIndex)
+            assertEquals(4, splitMeta?.totalParts)
+            assertEquals("big_video.mp4", splitMeta?.originalName)
+            assertEquals("vf_99", TelegramDriveFileUtils.parseVirtualFolderTag("[TD_SPLIT|ID:x|PART:0/2|NAME:a][VF:vf_99]"))
+            assertNull(TelegramDriveFileUtils.parseVirtualFolderTag("plain caption"))
+
+            assertEquals("notes.pdf", TelegramDriveFileUtils.cleanEncryptedFileName("enc_173540000_notes.pdf"))
+            assertEquals(
+                "renamed.pdf [VF:vf_1][ENC]",
+                TelegramDriveFileUtils.buildRenamedCaption("old.pdf [VF:vf_1][ENC]", "renamed.pdf")
+            )
+            assertEquals("0 B", TelegramDriveFileUtils.formatSize(0L))
+            assertEquals("1.0 KB", TelegramDriveFileUtils.formatSize(1024L))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun database_preservesStarredAndTracksTransfersAndStats() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = TelegramDriveDatabase(context, "test_telegram_drive_${System.nanoTime()}.db")
+        try {
+            val chatId = 999L
+            val file1 = TelegramDriveEntity(
+                id = 1L,
+                name = "sunset.jpg",
+                size = 2048L,
+                mimeType = "image/jpeg",
+                telegramFileId = 10,
+                parentChatId = chatId,
+                isFolder = false,
+                remoteUniqueId = "uniq_1",
+                createdAt = 1000L
+            )
+            val file2 = TelegramDriveEntity(
+                id = 2L,
+                name = "report.pdf",
+                size = 4096L,
+                mimeType = "application/pdf",
+                telegramFileId = 11,
+                parentChatId = chatId,
+                isFolder = false,
+                remoteUniqueId = "uniq_2",
+                createdAt = 2000L
+            )
+            db.insertItems(listOf(file1, file2))
+            db.updateStarred(1L, chatId, true)
+
+            // Re-syncing must preserve starred flag
+            db.insertItemsPreservingStarred(listOf(file1.copy(isStarred = false, size = 2048L)))
+            val reloaded = db.getItemById(1L, chatId)
+            assertTrue(reloaded?.isStarred == true)
+
+            val searchResults = db.searchGlobalSync("report")
+            assertEquals(1, searchResults.size)
+            assertEquals("report.pdf", searchResults.first().name)
+
+            val stats = db.getCloudFileTypeStatsSync().associateBy { it.category }
+            assertEquals(2048L, stats["Photos"]?.totalSize)
+            assertEquals(4096L, stats["Documents"]?.totalSize)
+
+            db.insertTransfer(
+                TelegramTransferInfo(
+                    fileId = 10,
+                    remoteUniqueId = "temp_1",
+                    fileName = "sunset.jpg",
+                    progress = 0.25f,
+                    isDownload = false,
+                    status = TelegramTransferStatus.UPLOADING,
+                    totalSize = 2048L
+                )
+            )
+            db.migrateTransferUniqueId("temp_1", "uniq_1", 10, "/tmp/sunset.jpg")
+            assertNull(db.getTransferByUniqueId("temp_1"))
+            val migrated = db.getTransferByUniqueId("uniq_1")
+            assertNotNull(migrated)
+            assertEquals("/tmp/sunset.jpg", migrated?.localPath)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun assembleSplitParts_handlesPlainAndEncryptedChunksAndCleansTemp() = runBlocking {
+        val dir = Files.createTempDirectory("tg_assemble_test").toFile()
+        try {
+            val source = File(dir, "movie_4gb_sim.bin")
+            val payload = ByteArray(180_000) { ((it * 17 + 7) % 251).toByte() }
+            source.writeBytes(payload)
+
+            val partsDir = File(dir, "parts")
+            val tempDir = File(dir, "temp")
+            val plainParts = TelegramDriveFileUtils.splitFile(partsDir, source, chunkSize = 60_000L)
+            assertEquals(3, plainParts.size)
+
+            // 1. Plain assembly
+            val plainOut = File(dir, "merged_plain.bin")
+            var lastProgress = 0f
+            TelegramDriveFileUtils.assembleSplitParts(
+                partFiles = plainParts,
+                targetFile = plainOut,
+                tempDir = tempDir,
+                isEncrypted = false
+            ) { lastProgress = it }
+            assertArrayEquals(payload, plainOut.readBytes())
+            assertEquals(1f, lastProgress, 0.01f)
+
+            // 2. Independently encrypted chunks (matches uploadFile -> uploadSinglePart behavior)
+            val password = "vault-split-password"
+            val encParts = plainParts.mapIndexed { idx, part ->
+                val enc = File(dir, "part_$idx.enc")
+                TelegramFileEncryptor.encryptFile(part, enc, password)
+                enc
+            }
+            val decOut = File(dir, "merged_dec.bin")
+            TelegramDriveFileUtils.assembleSplitParts(
+                partFiles = encParts,
+                targetFile = decOut,
+                tempDir = tempDir,
+                isEncrypted = true,
+                password = password
+            )
+            assertArrayEquals(payload, decOut.readBytes())
+            assertTrue("Temp decrypted parts must be cleaned up", tempDir.listFiles().orEmpty().isEmpty())
+
+            // 3. Wrong password fails and deletes partial target
+            val badOut = File(dir, "merged_bad.bin")
+            var failed = false
+            try {
+                TelegramDriveFileUtils.assembleSplitParts(
+                    partFiles = encParts,
+                    targetFile = badOut,
+                    tempDir = tempDir,
+                    isEncrypted = true,
+                    password = "wrong-password"
+                )
+            } catch (_: Exception) {
+                failed = true
+            }
+            assertTrue(failed)
+            assertFalse(badOut.exists())
+            assertTrue(tempDir.listFiles().orEmpty().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun database_listsAllFoldersAndMovesFilesAcrossVirtualFolders() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = TelegramDriveDatabase(context, "test_tg_folders_${System.nanoTime()}.db")
+        try {
+            val savedId = 100L
+            db.insertItems(
+                listOf(
+                    TelegramDriveEntity(
+                        id = -1001L,
+                        name = "Work Channel",
+                        size = 0L,
+                        mimeType = "folder",
+                        telegramFileId = 0,
+                        parentChatId = savedId,
+                        isFolder = true,
+                        isVirtual = false,
+                        isSecure = false
+                    ),
+                    TelegramDriveEntity(
+                        id = -1002L,
+                        name = "Archive Channel",
+                        size = 0L,
+                        mimeType = "folder",
+                        telegramFileId = 0,
+                        parentChatId = savedId,
+                        isFolder = true,
+                        isVirtual = false,
+                        isSecure = true
+                    ),
+                    TelegramDriveEntity(
+                        id = 5001L,
+                        name = "Invoices",
+                        size = 0L,
+                        mimeType = "virtual_folder",
+                        telegramFileId = 0,
+                        parentChatId = savedId,
+                        isFolder = true,
+                        isVirtual = true,
+                        virtualId = "vf_invoices",
+                        virtualParentId = "0"
+                    ),
+                    TelegramDriveEntity(
+                        id = 9001L,
+                        name = "tax_2026.pdf",
+                        size = 1024L,
+                        mimeType = "application/pdf",
+                        telegramFileId = 55,
+                        parentChatId = savedId,
+                        isFolder = false,
+                        virtualParentId = "0"
+                    )
+                )
+            )
+
+            val folders = db.getAllFoldersSync()
+            assertEquals(3, folders.size)
+            assertEquals("Archive Channel", folders[0].name)
+            assertEquals("Work Channel", folders[1].name)
+            assertEquals("Invoices", folders[2].name)
+
+            db.updateVirtualParent(9001L, "vf_invoices")
+            val inRoot = db.getItemsSync(savedId, "0").filter { !it.isFolder }
+            val inInvoices = db.getItemsSync(savedId, "vf_invoices")
+            assertTrue(inRoot.isEmpty())
+            assertEquals(1, inInvoices.size)
+            assertEquals("tax_2026.pdf", inInvoices.first().name)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun streamServer_servesHeadGetAndHttpByteRanges() {
+        val dir = Files.createTempDirectory("tg_stream_test").toFile()
+        val server = TelegramStreamServer(gateway = null)
+        try {
+            val payload = ByteArray(150_000) { ((it * 29 + 13) % 251).toByte() }
+            val mediaFile = File(dir, "clip_4k.mp4").apply { writeBytes(payload) }
+
+            val urlStr = server.registerLocalFile(mediaFile, "video/mp4", "clip_4k.mp4")
+            assertTrue(urlStr.startsWith("http://127.0.0.1:"))
+
+            // 1. HEAD request
+            val headConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(200, headConn.responseCode)
+            assertEquals("bytes", headConn.getHeaderField("Accept-Ranges"))
+            assertEquals(payload.size.toString(), headConn.getHeaderField("Content-Length"))
+            assertEquals("video/mp4", headConn.getHeaderField("Content-Type"))
+            headConn.disconnect()
+
+            // 2. Partial Range GET (bytes=1000-2999)
+            val rangeConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Range", "bytes=1000-2999")
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(206, rangeConn.responseCode)
+            assertEquals("bytes 1000-2999/${payload.size}", rangeConn.getHeaderField("Content-Range"))
+            val slice = rangeConn.inputStream.use { it.readBytes() }
+            assertEquals(2000, slice.size)
+            assertArrayEquals(payload.copyOfRange(1000, 3000), slice)
+            rangeConn.disconnect()
+
+            // 3. Suffix Range GET (bytes=-512)
+            val suffixConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Range", "bytes=-512")
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(206, suffixConn.responseCode)
+            val tail = suffixConn.inputStream.use { it.readBytes() }
+            assertEquals(512, tail.size)
+            assertArrayEquals(payload.copyOfRange(payload.size - 512, payload.size), tail)
+            suffixConn.disconnect()
+
+            // 4. Out-of-bounds Range -> 416
+            val oobConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Range", "bytes=999999-")
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(416, oobConn.responseCode)
+            oobConn.disconnect()
+        } finally {
+            server.stop()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backupLedger_deduplicatesByQuickFileHashAcrossRenamesAndTimestampShifts() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = TelegramDriveDatabase(context, "test_tg_dedup_${System.nanoTime()}.db")
+        val dir = Files.createTempDirectory("tg_dedup_test").toFile()
+        try {
+            val content = ByteArray(200_000) { ((it * 7 + 3) % 251).toByte() }
+            val original = File(dir, "IMG_0001.jpg").apply { writeBytes(content) }
+            val renamedCopy = File(dir, "IMG_0001_copy.jpg").apply {
+                writeBytes(content)
+                setLastModified(original.lastModified() + 60_000L)
+            }
+            val modifiedTail = File(dir, "IMG_0001_edited.jpg").apply {
+                val mutated = content.copyOf()
+                mutated[mutated.lastIndex] = (mutated[mutated.lastIndex].toInt() xor 0xFF).toByte()
+                writeBytes(mutated)
+            }
+
+            val hashOriginal = TelegramDriveFileUtils.computeQuickFileHash(original)
+            val hashRenamed = TelegramDriveFileUtils.computeQuickFileHash(renamedCopy)
+            val hashModified = TelegramDriveFileUtils.computeQuickFileHash(modifiedTail)
+
+            assertEquals(64, hashOriginal.length)
+            assertEquals(hashOriginal, hashRenamed)
+            assertFalse("Tail modification must produce a different hash", hashOriginal == hashModified)
+
+            assertFalse(db.isFileBackedUpSync(hashOriginal))
+            db.markFileBackedUp(hashOriginal, original.absolutePath, original.name, original.length(), -1001L)
+            assertTrue(db.isFileBackedUpSync(hashOriginal))
+            assertTrue(db.isFileBackedUpSync(hashRenamed))
+            assertFalse(db.isFileBackedUpSync(hashModified))
+            assertEquals(1, db.getBackedUpFileCountSync())
+
+            db.clearBackupLedger()
+            assertEquals(0, db.getBackedUpFileCountSync())
+            assertFalse(db.isFileBackedUpSync(hashOriginal))
+        } finally {
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun transferRepository_pausesResumesAndRetriesFailedTransfers() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = TelegramDriveDatabase(context, "test_tg_transfers_${System.nanoTime()}.db")
+        val store = TelegramSecureStore(context)
+        val fakeGateway = object : TelegramGateway {
+            override val isAvailable: Boolean = true
+            override val unavailableReason: String? = null
+            override val updates = kotlinx.coroutines.flow.MutableSharedFlow<org.drinkless.tdlib.TdApi.Object>()
+            override val fileUpdates = kotlinx.coroutines.flow.MutableSharedFlow<org.drinkless.tdlib.TdApi.UpdateFile>()
+            override fun send(
+                function: org.drinkless.tdlib.TdApi.Function<out org.drinkless.tdlib.TdApi.Object>,
+                resultHandler: (org.drinkless.tdlib.TdApi.Object) -> Unit
+            ) {}
+        }
+        val repo = TelegramTransferRepository(context, fakeGateway, store, db)
+        try {
+            // Seed a downloading transfer and pause -> resume it
+            db.insertTransfer(
+                TelegramTransferInfo(
+                    fileId = 42,
+                    remoteUniqueId = "dl_42",
+                    fileName = "lecture.mp4",
+                    progress = 0.4f,
+                    isDownload = true,
+                    status = TelegramTransferStatus.DOWNLOADING,
+                    totalSize = 10_000L,
+                    downloadedSize = 4_000L
+                )
+            )
+            assertTrue(repo.pauseTransfer("dl_42"))
+            val paused = db.getTransferByUniqueId("dl_42")
+            assertEquals(TelegramTransferStatus.PAUSED, paused?.status)
+            assertEquals(4_000L, paused?.downloadedSize)
+
+            assertTrue(repo.resumeTransfer("dl_42"))
+            val resumed = db.getTransferByUniqueId("dl_42")
+            assertTrue(
+                resumed?.status == TelegramTransferStatus.QUEUED ||
+                    resumed?.status == TelegramTransferStatus.DOWNLOADING
+            )
+
+            // Seed a failed download and retryAllFailed()
+            db.insertTransfer(
+                TelegramTransferInfo(
+                    fileId = 99,
+                    remoteUniqueId = "dl_99",
+                    fileName = "notes.pdf",
+                    progress = 0.1f,
+                    isDownload = true,
+                    status = "${TelegramTransferStatus.FAILED}: Network timeout",
+                    totalSize = 5_000L,
+                    downloadedSize = 500L
+                )
+            )
+            assertEquals(1, repo.retryAllFailed())
+            val retried = db.getTransferByUniqueId("dl_99")
+            assertTrue(
+                retried?.status == TelegramTransferStatus.QUEUED ||
+                    retried?.status == TelegramTransferStatus.DOWNLOADING
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun pruneDirectoryByLru_evictsExpiredAndOldestRespectingProtectedPaths() {
+        val dir = Files.createTempDirectory("tg_lru_test").toFile()
+        try {
+            val now = 1_000_000_000L
+            val expired = File(dir, "expired.bin").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(now - 200_000L)
+            }
+            val oldest = File(dir, "oldest.bin").apply {
+                writeBytes(ByteArray(300))
+                setLastModified(now - 50_000L)
+            }
+            val protectedFile = File(dir, "protected.bin").apply {
+                writeBytes(ByteArray(300))
+                setLastModified(now - 40_000L)
+            }
+            val newest = File(dir, "newest.bin").apply {
+                writeBytes(ByteArray(200))
+                setLastModified(now - 10_000L)
+            }
+
+            val reclaimed = TelegramDriveFileUtils.pruneDirectoryByLru(
+                dir = dir,
+                maxBytes = 250L,
+                maxAgeMs = 100_000L,
+                protectedPaths = setOf(protectedFile.absolutePath),
+                nowMs = now
+            )
+
+            assertFalse("Expired file should be deleted", expired.exists())
+            assertFalse("Oldest unprotected file should be evicted for LRU budget", oldest.exists())
+            assertTrue("Protected active file must never be evicted", protectedFile.exists())
+            assertTrue("Newest file within cap should remain", newest.exists())
+            assertEquals(400L, reclaimed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun classifyFileCategory_coversAllTelefyTypes() {
+        assertEquals(TelegramFileCategory.PHOTOS, TelegramDriveFileUtils.classifyFileCategory("IMG_001.JPG", "image/jpeg"))
+        assertEquals(TelegramFileCategory.VIDEOS, TelegramDriveFileUtils.classifyFileCategory("clip.mp4", "video/mp4"))
+        assertEquals(TelegramFileCategory.AUDIO, TelegramDriveFileUtils.classifyFileCategory("track.flac", "audio/flac"))
+        assertEquals(TelegramFileCategory.DOCUMENTS, TelegramDriveFileUtils.classifyFileCategory("notes.pdf", "application/pdf"))
+        assertEquals(TelegramFileCategory.APKS, TelegramDriveFileUtils.classifyFileCategory("app-release.apk", "application/vnd.android.package-archive"))
+        assertEquals(TelegramFileCategory.ARCHIVES, TelegramDriveFileUtils.classifyFileCategory("backup.zip", "application/zip"))
+        assertEquals(TelegramFileCategory.ARCHIVES, TelegramDriveFileUtils.classifyFileCategory("bundle.7z", "application/octet-stream"))
+        assertEquals(TelegramFileCategory.OTHER, TelegramDriveFileUtils.classifyFileCategory("data.bin", "application/octet-stream"))
+        assertTrue(TelegramDriveFileUtils.isZipArchive("bundle.zip", "application/zip"))
+        assertFalse(TelegramDriveFileUtils.isZipArchive("notes.pdf", "application/pdf"))
+    }
+
+    @Test
+    fun zipArchive_createListExtractAndBlocksZipSlip() {
+        val dir = Files.createTempDirectory("tg_zip_test").toFile()
+        try {
+            val f1 = File(dir, "hello.txt").apply { writeText("hello world") }
+            val subDir = File(dir, "nested").apply { mkdirs() }
+            val f2 = File(subDir, "data.json").apply { writeText("ok=true") }
+            val zipOut = File(dir, "bundle.zip")
+
+            TelegramDriveFileUtils.createZipArchive(
+                listOf(f1 to "hello.txt", f2 to "nested/data.json"),
+                zipOut
+            )
+            assertTrue(zipOut.exists() && zipOut.length() > 0L)
+
+            val entries = TelegramDriveFileUtils.listZipEntries(zipOut)
+            assertEquals(2, entries.size)
+            assertTrue(entries.any { it.name == "hello.txt" })
+            assertTrue(entries.any { it.name == "nested/data.json" })
+
+            val extractDir = File(dir, "extracted")
+            val extracted = TelegramDriveFileUtils.extractZipArchive(zipOut, extractDir)
+            assertEquals(2, extracted.size)
+            assertEquals("hello world", File(extractDir, "hello.txt").readText())
+            assertEquals("ok=true", File(extractDir, "nested/data.json").readText())
+
+            // ZipSlip guard: craft a zip with "../escape.txt" and ensure it cannot write outside target dir
+            val traversalZip = File(dir, "traversal.zip")
+            java.util.zip.ZipOutputStream(traversalZip.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("../escape.txt"))
+                zos.write("blocked".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("safe.txt"))
+                zos.write("ok".toByteArray())
+                zos.closeEntry()
+            }
+            val safeDir = File(dir, "safe_out")
+            val safeExtracted = TelegramDriveFileUtils.extractZipArchive(traversalZip, safeDir)
+            assertFalse("ZipSlip file must not be written outside destDir", File(dir, "escape.txt").exists())
+            assertEquals(1, safeExtracted.size)
+            assertEquals("ok", File(safeDir, "safe.txt").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cloudDuplicates_groupsMatchingNameAndSize() {
+        val a1 = TelegramDriveItem.File(id = 1L, parentChatId = 10L, name = "photo.jpg", size = 5000L, mimeType = "image/jpeg", telegramFileId = 101, createdAt = 100L)
+        val a2 = TelegramDriveItem.File(id = 2L, parentChatId = 20L, name = "photo.jpg", size = 5000L, mimeType = "image/jpeg", telegramFileId = 102, createdAt = 200L)
+        val unique = TelegramDriveItem.File(id = 3L, parentChatId = 10L, name = "unique.pdf", size = 9000L, mimeType = "application/pdf", telegramFileId = 103, createdAt = 300L)
+
+        val groups = TelegramDriveFileUtils.findCloudDuplicates(listOf(a1, a2, unique))
+        assertEquals(1, groups.size)
+        assertEquals("photo.jpg", groups.first().displayName)
+        assertEquals(2, groups.first().items.size)
+        assertEquals(5000L, groups.first().reclaimableBytes)
+    }
+
+    @Test
+    fun manifestCodec_roundTripsFolderColorsAndLinkedChats() {
+        val vf = VirtualFolder(id = "vf_col", name = "Work", parentId = "0", createdAt = 100L, colorKey = "slate")
+        val manifest = TelegramDriveManifest(
+            version = 1,
+            updatedAt = 500L,
+            virtualFolders = mapOf("vf_col" to vf),
+            chatFolderColors = mapOf(-100555L to "amber"),
+            linkedChatIds = setOf(-100555L, -100777L)
+        )
+        val encoded = TelegramManifestCodec.encodeManifest(manifest)
+        val decoded = TelegramManifestCodec.decodeManifest(encoded)
+        assertEquals("slate", decoded.virtualFolders["vf_col"]?.colorKey)
+        assertEquals("amber", decoded.chatFolderColors[-100555L])
+        assertEquals(setOf(-100555L, -100777L), decoded.linkedChatIds)
+    }
+
+    @Test
+    fun database_v3_folderStatsColorsAndPruneTransfers() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = TelegramDriveDatabase(context, "test_v3_${System.nanoTime()}.db")
+        try {
+            val savedChatId = 1000L
+            val parentFolder = TelegramDriveEntity(
+                id = 10L,
+                name = "Projects",
+                size = 0L,
+                mimeType = "folder",
+                telegramFileId = 0,
+                parentChatId = savedChatId,
+                isFolder = true,
+                isVirtual = true,
+                virtualId = "vf_parent",
+                virtualParentId = "0",
+                colorKey = "slate"
+            )
+            val childFolder = TelegramDriveEntity(
+                id = 11L,
+                name = "2026",
+                size = 0L,
+                mimeType = "folder",
+                telegramFileId = 0,
+                parentChatId = savedChatId,
+                isFolder = true,
+                isVirtual = true,
+                virtualId = "vf_child",
+                virtualParentId = "vf_parent"
+            )
+            val f1 = TelegramDriveEntity(
+                id = 101L,
+                name = "spec.pdf",
+                size = 1500L,
+                mimeType = "application/pdf",
+                telegramFileId = 1,
+                parentChatId = savedChatId,
+                isFolder = false,
+                virtualParentId = "vf_parent"
+            )
+            val f2 = TelegramDriveEntity(
+                id = 102L,
+                name = "app.apk",
+                size = 3500L,
+                mimeType = "application/vnd.android.package-archive",
+                telegramFileId = 2,
+                parentChatId = savedChatId,
+                isFolder = false,
+                virtualParentId = "vf_child"
+            )
+            db.insertItems(listOf(parentFolder, childFolder, f1, f2))
+
+            val stats = db.getFolderStatsSync()
+            assertEquals(1, stats["vf:vf_child"]?.itemCount)
+            assertEquals(3500L, stats["vf:vf_child"]?.totalBytes)
+            assertEquals(3, stats["vf:vf_parent"]?.itemCount)
+            assertEquals(5000L, stats["vf:vf_parent"]?.totalBytes)
+
+            db.updateFolderColor(10L, savedChatId, "sage")
+            assertEquals("sage", db.getItemById(10L, savedChatId)?.colorKey)
+
+            val typeStats = db.getCloudFileTypeStatsSync().associateBy { it.category }
+            assertEquals(3500L, typeStats["APKs"]?.totalSize)
+            assertEquals(1500L, typeStats["Documents"]?.totalSize)
+
+            // Regression check for pruneOldTransfers()
+            for (i in 1..15) {
+                db.insertTransfer(
+                    TelegramTransferInfo(
+                        fileId = i,
+                        remoteUniqueId = "done_$i",
+                        fileName = "f$i.bin",
+                        progress = 1f,
+                        isDownload = false,
+                        status = TelegramTransferStatus.COMPLETED,
+                        totalSize = 100L,
+                        createdAt = i.toLong() * 1000L
+                    )
+                )
+            }
+            db.pruneOldTransfers(keepLatest = 10)
+            assertEquals(10, db.getAllTransfersSync().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun manifestCodec_roundTripsHiddenAndPinnedChats() {
+        val original = TelegramDriveManifest(
+            updatedAt = 2000L,
+            hiddenChatIds = setOf(-100111L, 555L),
+            pinnedChatIds = setOf(-100222L)
+        )
+        val encoded = TelegramManifestCodec.encodeManifest(original)
+        val decoded = TelegramManifestCodec.decodeManifest(encoded)
+        assertEquals(setOf(-100111L, 555L), decoded.hiddenChatIds)
+        assertEquals(setOf(-100222L), decoded.pinnedChatIds)
+
+        val merged = TelegramManifestCodec.mergeManifests(
+            decoded,
+            TelegramDriveManifest(updatedAt = 2005L, hiddenChatIds = setOf(777L), pinnedChatIds = setOf(-100333L))
+        )
+        assertEquals(setOf(-100111L, 555L, 777L), merged.hiddenChatIds)
+        assertEquals(setOf(-100222L, -100333L), merged.pinnedChatIds)
+    }
+}
